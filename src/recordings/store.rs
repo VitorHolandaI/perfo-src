@@ -197,8 +197,7 @@ pub fn get_recordings_list() -> Vec<RecordingMetadata> {
 pub fn list_recordings() -> io::Result<()> {
     let out = get_recordings_list();
     let json_str = serde_json::to_string(&out).map_err(io::Error::other)?;
-    println!("{}", json_str);
-    Ok(())
+    super::write_stdout_line(&json_str)
 }
 
 pub fn save_session_data(
@@ -328,11 +327,8 @@ pub fn save_recording(arg: Option<&str>) -> io::Result<()> {
         "sample_count": meta.sample_count
     });
 
-    println!(
-        "{}",
-        serde_json::to_string(&resp).map_err(io::Error::other)?
-    );
-    Ok(())
+    let body = serde_json::to_string(&resp).map_err(io::Error::other)?;
+    super::write_stdout_line(&body)
 }
 
 // qual:allow(test_quality, untested) reason: "prints a resolved file; resolve_recording_path is tested"
@@ -355,8 +351,7 @@ pub fn get_recording(target: Option<&str>) -> io::Result<()> {
     }
 
     let content = fs::read_to_string(&path)?;
-    println!("{}", content.trim());
-    Ok(())
+    super::write_stdout_line(content.trim())
 }
 
 pub fn load_recording_payload(target: &str) -> io::Result<RecordingPayload> {
@@ -416,15 +411,12 @@ pub fn delete_recording(target: Option<&str>) -> io::Result<()> {
         )
     })?;
 
-    if delete_recording_by_id(target)? {
-        println!("{}", serde_json::json!({"status": "ok", "deleted": target}));
+    let status = if delete_recording_by_id(target)? {
+        serde_json::json!({"status": "ok", "deleted": target})
     } else {
-        println!(
-            "{}",
-            serde_json::json!({"status": "not_found", "target": target})
-        );
-    }
-    Ok(())
+        serde_json::json!({"status": "not_found", "target": target})
+    };
+    super::write_stdout_line(&status.to_string())
 }
 
 #[cfg(test)]
@@ -523,6 +515,14 @@ mod tests {
         let mut empty = serde_json::json!({"samples": []});
         assert_eq!(
             take_samples(&mut empty).expect_err("empty samples").kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let mut not_a_list = serde_json::json!({"samples": 5});
+        assert_eq!(
+            take_samples(&mut not_a_list)
+                .expect_err("samples must be an array")
+                .kind(),
             io::ErrorKind::InvalidData
         );
     }

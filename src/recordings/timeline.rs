@@ -210,8 +210,7 @@ pub fn get_timeline(target: &str) -> io::Result<()> {
     let cache_path = timeline_cache_path(&path);
 
     if let Some(cached) = fresh_cached_timeline(&path, &cache_path) {
-        println!("{}", cached);
-        return Ok(());
+        return super::write_stdout_line(&cached);
     }
 
     let content = fs::read_to_string(&path)?;
@@ -224,8 +223,7 @@ pub fn get_timeline(target: &str) -> io::Result<()> {
     // it just rebuilds them each time.
     let _ = crate::atomic_write::write_atomic(&cache_path, &out_str);
     let _ = load_offsets(&path);
-    println!("{}", out_str);
-    Ok(())
+    super::write_stdout_line(&out_str)
 }
 
 #[cfg(test)]

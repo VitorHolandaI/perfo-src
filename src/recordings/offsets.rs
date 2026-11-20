@@ -247,8 +247,8 @@ pub fn inspect_recording(target: &str, index: usize, window: usize) -> io::Resul
         "slices": slices,
     });
 
-    println!("{}", serde_json::to_string(&out).map_err(io::Error::other)?);
-    Ok(())
+    let body = serde_json::to_string(&out).map_err(io::Error::other)?;
+    super::write_stdout_line(&body)
 }
 
 fn legacy_inspect_slices(path: &Path, start: usize, end: usize) -> io::Result<Vec<Value>> {
@@ -433,5 +433,31 @@ mod tests {
             offsets.iter().all(|(start, end)| start < end),
             "an inverted window must never reach inspect_recording"
         );
+    }
+
+    /// O scanner conta chaves e respeita string/escape, porque um `cmd` com
+    /// `{}` ou com a palavra `samples` dentro e comum (`sh -c`, `find -exec`,
+    /// `docker run ... {}`). Um desalinhamento aqui entrega slices errados ao
+    /// inspetor sem erro nenhum.
+    #[test]
+    fn braces_and_quotes_inside_a_command_do_not_shift_the_offsets() {
+        let (rec, _) = recording_fixture(
+            "braces-in-cmd",
+            r#"{"sample_count":2,"samples":[{"cmd":"echo { } \"samples\": x"},{"cmd":"sh -c 'if [ -f a ]; then echo {x}; fi'"}]}"#,
+        );
+
+        let offsets = load_offsets(&rec).expect("scan the recording");
+        assert_eq!(offsets.len(), 2, "both samples must be found");
+
+        let bytes = fs::read(&rec).expect("read recording");
+        let first: Value =
+            serde_json::from_slice(&bytes[offsets[0].0 as usize..offsets[0].1 as usize])
+                .expect("first slice is one whole sample");
+        let second: Value =
+            serde_json::from_slice(&bytes[offsets[1].0 as usize..offsets[1].1 as usize])
+                .expect("second slice is one whole sample");
+
+        assert_eq!(first["cmd"], "echo { } \"samples\": x");
+        assert_eq!(second["cmd"], "sh -c 'if [ -f a ]; then echo {x}; fi'");
     }
 }
