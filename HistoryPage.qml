@@ -233,6 +233,27 @@ Column {
     }
   }
 
+  // Backstop for the replay guard. A helper that fails to start raises no
+  // `exited` (Quickshell only warns), so the guard set in fetchProcessWindow
+  // would stay up and the page would stop inspecting without an error.
+  // ProcessDeadline cannot cover this: it arms on process.running, which is
+  // false when the start failed. Longer than the inspect deadline, so a helper
+  // that starts and then wedges is still ended by ProcessDeadline first.
+  property int fetchGuardBudgetMs: 16000
+
+  Timer {
+    id: fetchGuardWatchdog
+    interval: historyPage.fetchGuardBudgetMs
+    repeat: false
+    onTriggered: {
+      if (!historyPage.isFetchingWindow) return
+      console.warn("perfo: record inspect never answered; releasing the replay guard")
+      historyPage.isFetchingWindow = false
+      historyPage.sessionNotification = "Perfo did not answer - replay paused"
+      sessionNotificationTimer.restart()
+    }
+  }
+
   // A helper answers in one shot and its buffer is cleared before each run, so
   // this is a ceiling on ONE answer, not a ring over a stream. The honest
   // worst case is `record timeline` on a long recording: 733 KB for two hours,
@@ -299,6 +320,7 @@ Column {
     }
     onExited: function(exitCode, exitStatus) {
       historyPage.isFetchingWindow = false
+      fetchGuardWatchdog.stop()
       if (exitCode === 0 && outputBuffer.length > 0) {
         try {
           var data = JSON.parse(outputBuffer)
@@ -2460,6 +2482,7 @@ Column {
   function toggleAllRecordSubsystems() {
     var all = recordCpu && recordMem && recordIo && recordNet && recordGpu && recordTemp
     if (all) {
+      // Same rule as toggleRecordSubsystem: never leave zero subsystems on.
       recordCpu = true
       recordMem = false
       recordIo = false
@@ -2467,11 +2490,14 @@ Column {
       recordGpu = false
       recordTemp = false
     } else {
+      // Every flag has to be listed here or the cycle desynchronizes: a flag
+      // left behind keeps `all` false and the next press repeats this branch.
       recordCpu = true
       recordMem = true
       recordIo = true
       recordNet = true
       recordGpu = true
+      recordTemp = true
     }
   }
 
@@ -2509,14 +2535,23 @@ Column {
     saveRecordingProc.running = true
   }
 
+  /// Writes the live buffer as a recording. Returns false when nothing was
+  /// written. A loaded session is refused on purpose: its buffer is the
+  /// timeline reduction (top_process, no process table), so re-saving it would
+  /// file a copy that loses every process row.
   function saveCurrentSession() {
-    var buf = (loadedSessionId.length > 0 ? loadedHistory : history)
-    if (!buf || buf.length === 0) {
+    if (loadedSessionId.length > 0) {
+      sessionNotification = "Session already saved - use EXPORT"
+      sessionNotificationTimer.restart()
+      return false
+    }
+    if (!history || history.length === 0) {
       sessionNotification = "Buffer is empty"
       sessionNotificationTimer.restart()
-      return
+      return false
     }
-    saveSessionData(buf, buf.length)
+    saveSessionData(history, history.length)
+    return true
   }
 
 
@@ -2537,6 +2572,7 @@ Column {
       return
     }
     isFetchingWindow = true
+    fetchGuardWatchdog.restart()
     inspectProc.outputBuffer = ""
     inspectProc.requestedIndex = idx
     inspectProc.command = [

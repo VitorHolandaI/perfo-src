@@ -24,6 +24,9 @@
 ## Tests
 
 - Tests run with a single command: `cargo test` (54 tests, ~0.00s).
+- QML (the plugin shell) tem suite própria: `./tests/qml/run.sh`, que roda os
+  casos sob `quickshell` contra os `.qml` reais. Exige sessão Wayland. Mexeu em
+  `HistoryPage.qml`, rode os dois.
 - Every Rust change must pass the complete local quality set before commit:
   `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D
   warnings`, `cargo test`, `rustqual .`, `rust-doctor inspect`, `cargo audit`,
