@@ -37,8 +37,16 @@ and by `timeline.rs` when a recording has no `duration_label`.
 
 `store.rs` — the read/write/list/delete half. `save_session_data` is the one
 entry point that writes a recording, so both producers get the same header;
-`prune_recordings` keeps the store at `DEFAULT_MAX_RECORDINGS`. Reads go
-through `load_recording_payload`, which the TUI replay uses.
+`prune_recordings` keeps the store at `DEFAULT_MAX_RECORDINGS` and sweeps
+orphaned `.tmp` files left by a killed write. Reads go through
+`load_recording_payload`, which the TUI replay uses.
+
+**Every write here goes through `crate::atomic_write::write_atomic`** (sibling
+temp + rename). The widget reads `.timeline.json` with a blocking `FileView`
+while it is being written, and `inspect` reads `.offsets.bin`; an in-place
+write lets a reader see half a file, and a kill mid-write leaves a truncated
+file that mtime will consider fresh forever. A recording and its two sidecars
+are all in this category.
 
 `timeline.rs` — **reduce.** `record timeline` turns every sample into the
 handful of scalar series the chart draws, caching the result in a
@@ -46,6 +54,12 @@ handful of scalar series the chart draws, caching the result in a
 reducer is rebuilt even though it is newer than its source, because the broken
 one always is. `HistoryPage.qml` reads the sidecar directly and checks the same
 number in its `timelineSchema` property, so **bump both together**.
+
+`offsets.rs` — byte offsets per sample, used by `record inspect` to seek instead
+of reading the recording. **The sidecar is validated, not just mtime-checked**:
+inverted windows, non-monotonic entries, an entry past EOF or a count that
+disagrees with the header's `sample_count` all force a rescan. Truncated writes
+are otherwise invisible, because a derived file is always newer than its source.
 
 Exports `process_list` and `sidecar_is_current` to `offsets.rs`, which needs
 the same sample-shape rule and the same freshness rule.

@@ -9,7 +9,38 @@ use super::format::{format_duration, local_datetime_strings};
 use super::paths::{get_config, get_home_dir, is_inside, recording_path_for};
 use super::{RecordingMetadata, RecordingPayload};
 
+/// Idade a partir da qual um `.tmp` irmao e considerado orfao. Uma escrita
+/// viva e muito mais nova; o arquivo so sobrevive quando o processo e morto
+/// entre escrever e renomear, que e justamente o caso sem cleanup possivel.
+const STALE_TEMP_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Remove temporarios orfaos de `write_atomic`. Eles nunca aparecem em
+/// `record list` (o filtro exige `rec-*.json`), mas ocupam o tamanho inteiro da
+/// gravacao que estavam escrevendo.
+fn sweep_stale_temps(rec_dir: &Path) {
+    let Ok(entries) = fs::read_dir(rec_dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "tmp") {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age >= STALE_TEMP_AGE);
+        if stale {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
 pub fn prune_recordings(rec_dir: &Path, max_recs: usize) {
+    sweep_stale_temps(rec_dir);
     if let Ok(entries) = fs::read_dir(rec_dir) {
         let mut files: Vec<PathBuf> = entries
             .filter_map(|e| e.ok())
@@ -48,29 +79,32 @@ pub fn prune_recordings(rec_dir: &Path, max_recs: usize) {
     }
 }
 
-fn read_recording_metadata(path: &Path) -> Option<RecordingMetadata> {
-    // Fast path: read first 4096 bytes without loading multi-megabyte samples array
-    let val: Value = if let Ok(mut file) = fs::File::open(path) {
+/// Cabecalho da gravacao sem as amostras, lido dos primeiros 4 KiB.
+///
+/// Cai para o arquivo inteiro quando o `samples` nao aparece no primeiro bloco
+/// (formato antigo, JSON indentado a mao). O caminho normal nunca carrega os
+/// megabytes de amostras so para saber o `sample_count`.
+pub(super) fn read_header(path: &Path) -> Option<Value> {
+    let from_block = (|| {
+        let mut file = fs::File::open(path).ok()?;
         let mut buf = [0u8; 4096];
         let n = file.read(&mut buf).unwrap_or(0);
-        if n > 0 {
-            if let Some(pos) = buf[..n].windows(10).position(|w| w == b"\"samples\":") {
-                let mut header_str = String::from_utf8_lossy(&buf[..pos]).to_string();
-                header_str.push_str("\"samples\":[]}");
-                serde_json::from_str(&header_str).ok()
-            } else {
-                None
-            }
-        } else {
-            None
+        if n == 0 {
+            return None;
         }
-    } else {
-        None
-    }
-    .or_else(|| {
+        let pos = buf[..n].windows(10).position(|w| w == b"\"samples\":")?;
+        let mut header_str = String::from_utf8_lossy(&buf[..pos]).to_string();
+        header_str.push_str("\"samples\":[]}");
+        serde_json::from_str(&header_str).ok()
+    })();
+    from_block.or_else(|| {
         let data_str = fs::read_to_string(path).ok()?;
         serde_json::from_str(&data_str).ok()
-    })?;
+    })
+}
+
+fn read_recording_metadata(path: &Path) -> Option<RecordingMetadata> {
+    let val: Value = read_header(path)?;
 
     let id = val
         .get("id")
@@ -193,7 +227,9 @@ pub fn save_session_data(
     };
 
     let file_str = serde_json::to_string(&record_obj).map_err(io::Error::other)?;
-    fs::write(&filepath, file_str)?;
+    // A rename leaves the previous session (or nothing) until the new file is
+    // complete; a kill mid-write no longer files a truncated session as valid.
+    crate::atomic_write::write_atomic(&filepath, file_str)?;
 
     prune_recordings(&rec_dir, max_recs);
 
@@ -211,6 +247,27 @@ pub fn save_session_data(
 }
 
 // qual:allow(test_quality, untested) reason: "reads stdin and prints the result of save_session_data; the write path has no unit test yet"
+
+/// Separa `samples` do payload, movendo em vez de clonar.
+///
+/// Recusa lista vazia: `record save` aceitava `{}` e gravava uma sessao de zero
+/// amostras que o menu do widget listava como qualquer outra. O `.take()` evita
+/// a segunda arvore inteira que o `.cloned()` construia antes de escrever.
+fn take_samples(payload: &mut Value) -> io::Result<Value> {
+    let samples = payload
+        .get_mut("samples")
+        .map(Value::take)
+        .unwrap_or(Value::Array(Vec::new()));
+    let empty = samples.as_array().is_none_or(|list| list.is_empty());
+    if empty {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "recording payload has no samples (expected a non-empty `samples` array)",
+        ));
+    }
+    Ok(samples)
+}
+
 pub fn save_recording(arg: Option<&str>) -> io::Result<()> {
     let raw = match arg {
         Some(path_str) => {
@@ -244,13 +301,10 @@ pub fn save_recording(arg: Option<&str>) -> io::Result<()> {
         }
     };
 
-    let payload: Value = serde_json::from_str(&raw)
+    let mut payload: Value = serde_json::from_str(&raw)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("Invalid JSON: {}", e)))?;
 
-    let samples = payload
-        .get("samples")
-        .cloned()
-        .unwrap_or(Value::Array(Vec::new()));
+    let samples = take_samples(&mut payload)?;
     let sample_count = samples.as_array().map(|a| a.len()).unwrap_or(0);
     let dur_secs = payload
         .get("duration_seconds")
@@ -451,6 +505,64 @@ mod tests {
         prune_recordings(&dir, crate::recordings::paths::DEFAULT_MAX_RECORDINGS);
 
         assert!(dir.join("rec-20260101-000000.json").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// `record save` aceitava `{}` e criava uma gravacao de zero amostras que o
+    /// menu do widget listava como qualquer outra, sem sinal de que estava vazia.
+    #[test]
+    fn take_samples_rejects_an_empty_payload() {
+        let mut missing = serde_json::json!({});
+        assert_eq!(
+            take_samples(&mut missing)
+                .expect_err("missing samples")
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let mut empty = serde_json::json!({"samples": []});
+        assert_eq!(
+            take_samples(&mut empty).expect_err("empty samples").kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    /// O `.cloned()` duplicava a arvore inteira antes de gravar; o `.take()`
+    /// move, entao o payload original tem que ficar sem as amostras.
+    #[test]
+    fn take_samples_moves_instead_of_cloning() {
+        let mut payload = serde_json::json!({"samples": [{"cpu": 1}], "duration_seconds": 1});
+        let samples = take_samples(&mut payload).expect("samples present");
+        assert_eq!(samples.as_array().expect("array").len(), 1);
+        assert!(payload["samples"].is_null(), "the payload must be emptied");
+    }
+
+    /// `write_atomic` nao consegue limpar depois de um SIGKILL: o temporario
+    /// fica no diretorio com o tamanho da gravacao inteira. A varredura roda no
+    /// prune, que ja acontece no save e no list.
+    #[test]
+    fn rotation_sweeps_an_orphaned_temp_file_but_keeps_a_fresh_one() {
+        let dir = std::env::temp_dir().join("perfo-prune-temp-test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create test dir");
+
+        let stale = dir.join(".rec-old.json.123.0.tmp");
+        let fresh = dir.join(".rec-new.json.124.0.tmp");
+        fs::write(&stale, "half a recording").expect("write stale temp");
+        fs::write(&fresh, "a write in progress").expect("write fresh temp");
+        let two_hours_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        crate::recordings::test_support::filetime_set(&stale, two_hours_ago);
+
+        prune_recordings(&dir, crate::recordings::paths::DEFAULT_MAX_RECORDINGS);
+
+        assert!(
+            !stale.exists(),
+            "an orphan from a killed write must be swept"
+        );
+        assert!(
+            fresh.exists(),
+            "a temp from a live write must be left alone"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

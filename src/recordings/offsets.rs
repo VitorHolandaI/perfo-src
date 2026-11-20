@@ -117,7 +117,43 @@ fn cached_offsets(path: &Path, sidecar: &Path) -> Option<Vec<(u64, u64)>> {
             )
         })
         .collect();
-    (!out.is_empty()).then_some(out)
+    let file_len = fs::metadata(path).ok()?.len();
+    if !offsets_are_plausible(&out, file_len) {
+        return None;
+    }
+    // A contagem pega a escrita parcial que ainda parece monotona e dentro do
+    // arquivo: o `sample_count` do cabecalho diz quantas entradas deveriam ter.
+    if let Some(expected) = super::store::read_header(path)
+        .and_then(|header| header.get("sample_count").and_then(Value::as_u64))
+        .map(|count| count as usize)
+    {
+        if expected != out.len() {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+/// Quanto de lixo pode seguir a ultima amostra no arquivo (`]}` e quebra de
+/// linha). Serve para reconhecer um sidecar cortado no meio: ali a distancia
+/// entre o ultimo `end` e o fim do arquivo e o resto inteiro da gravacao.
+const OFFSETS_TAIL_SLACK: u64 = 64;
+
+/// Um sidecar so e confiavel se descreve o arquivo que esta ao lado.
+///
+/// Sao tres checagens que o mtime nao faz: janela nao invertida (`end > start`,
+/// senao `inspect_recording` estoura a subtracao), entradas monotonas e a
+/// ultima amostra encostando no fim do arquivo. A ultima e a que pega escrita
+/// parcial, o unico defeito que mtime aceita como fresco para sempre.
+fn offsets_are_plausible(offsets: &[(u64, u64)], file_len: u64) -> bool {
+    let Some(&(_, last_end)) = offsets.last() else {
+        return false;
+    };
+    offsets
+        .iter()
+        .all(|&(start, end)| start < end && end <= file_len)
+        && offsets.windows(2).all(|pair| pair[0].1 <= pair[1].0)
+        && file_len.saturating_sub(last_end) <= OFFSETS_TAIL_SLACK
 }
 
 pub fn load_offsets(path: &Path) -> io::Result<Vec<(u64, u64)>> {
@@ -134,7 +170,7 @@ pub fn load_offsets(path: &Path) -> io::Result<Vec<(u64, u64)>> {
             bytes.extend_from_slice(&end.to_le_bytes());
         }
         // Best-effort: a read-only store still scrubs, it just rescans.
-        let _ = fs::write(&sidecar, bytes);
+        let _ = crate::atomic_write::write_atomic(&sidecar, bytes);
     }
     Ok(offsets)
 }
@@ -150,7 +186,7 @@ pub fn inspect_recording(target: &str, index: usize, window: usize) -> io::Resul
     let win = window.max(1);
     let start = index.saturating_sub(win);
     let end = if total > 0 {
-        (index + win).min(total - 1)
+        index.saturating_add(win).min(total - 1)
     } else {
         0
     };
@@ -158,7 +194,17 @@ pub fn inspect_recording(target: &str, index: usize, window: usize) -> io::Resul
     let slices: Vec<Value> = if total > 0 && start <= end && end < total {
         let start_byte = offsets[start].0;
         let end_byte = offsets[end].1;
-        let len = (end_byte - start_byte) as usize;
+        // Defence in depth: validation already rejects inverted windows, but a
+        // wrapped subtraction here becomes vec![0u8; huge] and aborts.
+        let len = end_byte
+            .checked_sub(start_byte)
+            .and_then(|span| usize::try_from(span).ok())
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("invalid offset window: start={start_byte} end={end_byte}"),
+                )
+            })?;
 
         let mut f = fs::File::open(&path)?;
         f.seek(SeekFrom::Start(start_byte))?;
@@ -340,5 +386,52 @@ mod tests {
         let slices = legacy_inspect_slices(&rec, 0, 1).expect("slice the recording");
         assert_eq!(slices[0]["processes"].as_array().expect("array").len(), 2);
         assert_eq!(slices[1]["processes"].as_array().expect("array").len(), 1);
+    }
+
+    /// O sidecar e aceito so por mtime, e um arquivo derivado e sempre mais novo
+    /// que a fonte. Uma escrita parcial portanto esconde toda amostra depois do
+    /// corte para sempre: o mtime diz "fresco" e ninguem reconstroi.
+    #[test]
+    fn a_truncated_offsets_sidecar_is_rebuilt_instead_of_trusted() {
+        let (rec, sidecar) = recording_fixture(
+            "truncated-offsets",
+            r#"{"sample_count":3,"samples":[{"a":1},{"a":2},{"a":3}]}"#,
+        );
+        let full = load_offsets(&rec).expect("scan the recording");
+        assert_eq!(full.len(), 3, "fixture must expose three samples");
+
+        let bytes = fs::read(&sidecar).expect("read sidecar");
+        fs::write(&sidecar, &bytes[..16]).expect("leave one entry behind");
+
+        let offsets = load_offsets(&rec).expect("rescan the recording");
+        assert_eq!(
+            offsets.len(),
+            3,
+            "a truncated sidecar must not hide samples"
+        );
+    }
+
+    /// `end < start` estoura a subtracao em u64 dentro de `inspect_recording` e
+    /// vira `vec![0u8; enorme]`. O sidecar precisa ser recusado antes disso.
+    #[test]
+    fn an_inverted_offsets_sidecar_is_rejected() {
+        let (rec, sidecar) = recording_fixture(
+            "inverted-offsets",
+            r#"{"sample_count":2,"samples":[{"a":1},{"a":2}]}"#,
+        );
+        let _ = load_offsets(&rec).expect("scan the recording");
+
+        let mut bytes = Vec::new();
+        for _ in 0..2 {
+            bytes.extend_from_slice(&0x1000u64.to_le_bytes());
+            bytes.extend_from_slice(&0u64.to_le_bytes());
+        }
+        fs::write(&sidecar, bytes).expect("write corrupt sidecar");
+
+        let offsets = load_offsets(&rec).expect("rescan the recording");
+        assert!(
+            offsets.iter().all(|(start, end)| start < end),
+            "an inverted window must never reach inspect_recording"
+        );
     }
 }

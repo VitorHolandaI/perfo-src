@@ -222,7 +222,7 @@ pub fn get_timeline(target: &str) -> io::Result<()> {
         serde_json::to_string(&timeline_document(&path, &val)).map_err(io::Error::other)?;
     // Both sidecars are best-effort: a read-only store still serves timelines,
     // it just rebuilds them each time.
-    let _ = fs::write(&cache_path, &out_str);
+    let _ = crate::atomic_write::write_atomic(&cache_path, &out_str);
     let _ = load_offsets(&path);
     println!("{}", out_str);
     Ok(())
