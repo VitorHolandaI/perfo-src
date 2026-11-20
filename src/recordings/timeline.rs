@@ -5,7 +5,7 @@
 
 use serde_json::Value;
 use std::fs;
-use std::io;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use super::format::format_duration;
@@ -173,16 +173,11 @@ fn timeline_sample(sample: &Value) -> Value {
 
 /// The recording's header carried over verbatim, with its samples replaced by
 /// the reduced series.
-fn timeline_document(path: &Path, val: &Value) -> Value {
+fn timeline_document_from(path: &Path, val: &Value, samples: Vec<Value>) -> Value {
     let dur_secs = val
         .get("duration_seconds")
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
-    let samples: Vec<Value> = val
-        .get("samples")
-        .and_then(|v| v.as_array())
-        .map(|list| list.iter().map(timeline_sample).collect())
-        .unwrap_or_default();
 
     serde_json::json!({
         "schema": TIMELINE_SCHEMA,
@@ -203,6 +198,52 @@ fn timeline_document(path: &Path, val: &Value) -> Value {
     })
 }
 
+/// Reduz todas as amostras de um documento ja parseado. So os testes usam:
+/// o caminho de producao le amostra por amostra pelos offsets, para nao
+/// carregar a gravacao inteira.
+#[cfg(test)]
+fn timeline_document(path: &Path, val: &Value) -> Value {
+    let samples: Vec<Value> = val
+        .get("samples")
+        .and_then(|v| v.as_array())
+        .map(|list| list.iter().map(timeline_sample).collect())
+        .unwrap_or_default();
+    timeline_document_from(path, val, samples)
+}
+
+/// Monta o documento reduzido lendo cada amostra pelo offset.
+///
+/// A versao anterior parseava a gravacao inteira num `Value`: 911 MB de pico
+/// para 108 MB de arquivo, porque a arvore de `Value` custa ~8x o JSON. Aqui o
+/// pico e uma amostra (dezenas de KB) mais as linhas reduzidas.
+fn build_timeline(path: &Path) -> io::Result<Value> {
+    let header = super::store::read_header(path).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("recording has no readable header: {path:?}"),
+        )
+    })?;
+    let offsets = load_offsets(path)?;
+    let mut reader = io::BufReader::new(fs::File::open(path)?);
+    let mut reduced = Vec::with_capacity(offsets.len());
+
+    for &(start, end) in &offsets {
+        let len = end.saturating_sub(start) as usize;
+        let mut sample = vec![0u8; len];
+        reader.seek(SeekFrom::Start(start))?;
+        reader.read_exact(&mut sample)?;
+        let parsed: Value = serde_json::from_slice(&sample).map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid sample at byte {start} of {path:?}: {error}"),
+            )
+        })?;
+        reduced.push(timeline_sample(&parsed));
+    }
+
+    Ok(timeline_document_from(path, &header, reduced))
+}
+
 // qual:allow(test_quality, untested) reason: "prints a timeline built from load_offsets, which is tested"
 pub fn get_timeline(target: &str) -> io::Result<()> {
     let (rec_dir, _) = get_config();
@@ -213,12 +254,8 @@ pub fn get_timeline(target: &str) -> io::Result<()> {
         return super::write_stdout_line(&cached);
     }
 
-    let content = fs::read_to_string(&path)?;
-    let val: Value = serde_json::from_str(&content)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-
-    let out_str =
-        serde_json::to_string(&timeline_document(&path, &val)).map_err(io::Error::other)?;
+    let document = build_timeline(&path)?;
+    let out_str = serde_json::to_string(&document).map_err(io::Error::other)?;
     // Both sidecars are best-effort: a read-only store still serves timelines,
     // it just rebuilds them each time.
     let _ = crate::atomic_write::write_atomic(&cache_path, &out_str);
@@ -473,5 +510,37 @@ mod tests {
         assert_eq!(reduced["read_bps"], 1025);
         // A negative rate is not a thing; clamping beats wrapping to u64::MAX.
         assert_eq!(reduced["net_rx_bps"], 0);
+    }
+
+    /// O caminho novo le amostra por amostra pelos offsets para nao carregar a
+    /// gravacao inteira. A reducao tem que ser identica a do parse completo.
+    #[test]
+    fn a_timeline_built_from_offsets_matches_the_reduction_of_the_whole_document() {
+        let (rec, _) = recording_fixture(
+            "offsets-timeline",
+            r#"{"id":"rec","duration_seconds":2,"metric_focus":"CPU","sample_count":2,"samples":[{"cpu":10,"cmd":"sh -c 'echo {x}'"},{"cpu":20.5,"processes":[{"name":"firefox","cmd":"/usr/lib/firefox"}],"cpu_temp_c":61}]}"#,
+        );
+
+        let doc = build_timeline(&rec).expect("build from offsets");
+        assert_eq!(doc["schema"], TIMELINE_SCHEMA);
+        assert_eq!(doc["sample_count"], 2);
+
+        let full: Value =
+            serde_json::from_slice(&fs::read(&rec).expect("read fixture")).expect("parse fixture");
+        let expected: Vec<Value> = full["samples"]
+            .as_array()
+            .expect("samples array")
+            .iter()
+            .map(timeline_sample)
+            .collect();
+
+        let samples = doc["samples"].as_array().expect("reduced samples");
+        assert_eq!(
+            samples.as_slice(),
+            expected.as_slice(),
+            "the per-sample path must reduce exactly like the whole-document parse"
+        );
+        assert_eq!(samples[1]["cpu"], 20.5);
+        assert_eq!(samples[1]["top_process"], "firefox");
     }
 }

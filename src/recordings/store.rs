@@ -365,8 +365,10 @@ pub fn load_recording_payload(target: &str) -> io::Result<RecordingPayload> {
         ));
     }
 
-    let content = fs::read_to_string(&path)?;
-    let payload: RecordingPayload = serde_json::from_str(&content)
+    // `from_reader` evita manter o arquivo inteiro numa String antes de
+    // deserializar: numa gravacao de 108 MB isso era uma copia de 108 MB.
+    let reader = io::BufReader::new(fs::File::open(&path)?);
+    let payload: RecordingPayload = serde_json::from_reader(reader)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("Invalid JSON: {}", e)))?;
     Ok(payload)
 }
