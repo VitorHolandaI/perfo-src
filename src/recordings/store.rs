@@ -206,9 +206,35 @@ pub fn save_session_data(
     metric_focus: &str,
 ) -> io::Result<RecordingMetadata> {
     let (rec_dir, max_recs) = get_config();
-    let (date_str, time_str, id_str) = local_datetime_strings();
+    save_session_data_in(&rec_dir, max_recs, samples, dur_secs, metric_focus)
+}
+
+/// Nome livre para a sessao. O id tem resolucao de 1 segundo, e duas gravacoes
+/// salvas no mesmo segundo (parar e comecar de novo dentro dele) recebiam o
+/// mesmo nome: a segunda escrevia por cima da primeira.
+fn unique_recording_path(rec_dir: &Path, base_id: &str) -> (PathBuf, String) {
+    let mut candidate = base_id.to_string();
+    let mut suffix = 1;
+    loop {
+        let path = rec_dir.join(format!("{candidate}.json"));
+        if !path.exists() {
+            return (path, candidate);
+        }
+        candidate = format!("{base_id}-{suffix}");
+        suffix += 1;
+    }
+}
+
+fn save_session_data_in(
+    rec_dir: &Path,
+    max_recs: usize,
+    samples: Value,
+    dur_secs: u64,
+    metric_focus: &str,
+) -> io::Result<RecordingMetadata> {
+    let (date_str, time_str, base_id) = local_datetime_strings();
+    let (filepath, id_str) = unique_recording_path(rec_dir, &base_id);
     let filename = format!("{}.json", id_str);
-    let filepath = rec_dir.join(&filename);
 
     let sample_count = samples.as_array().map(|a| a.len()).unwrap_or(0);
     let duration_label = format_duration(dur_secs);
@@ -230,7 +256,7 @@ pub fn save_session_data(
     // complete; a kill mid-write no longer files a truncated session as valid.
     crate::atomic_write::write_atomic(&filepath, file_str)?;
 
-    prune_recordings(&rec_dir, max_recs);
+    prune_recordings(rec_dir, max_recs);
 
     Ok(RecordingMetadata {
         id: id_str,
@@ -565,6 +591,41 @@ mod tests {
             fresh.exists(),
             "a temp from a live write must be left alone"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// O id tem resolucao de 1 segundo. Duas gravacoes salvas dentro do mesmo
+    /// segundo escreviam no mesmo arquivo, e a segunda apagava a primeira sem
+    /// aviso (e o id respondido apontava para o arquivo errado no delete).
+    #[test]
+    fn a_save_in_the_same_second_does_not_overwrite_the_previous_one() {
+        let dir = std::env::temp_dir().join("perfo-same-second-save");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create dir");
+
+        let (_, _, base_id) = crate::recordings::format::local_datetime_strings();
+        let occupied = dir.join(format!("{base_id}.json"));
+        fs::write(&occupied, "a sessao que ja estava la").expect("seed the name");
+
+        let meta = save_session_data_in(&dir, 10, serde_json::json!([{"cpu": 1}]), 1, "ALL")
+            .expect("save the second session");
+
+        assert_ne!(meta.id, base_id, "the second save reused the first id");
+        assert_eq!(
+            fs::read_to_string(&occupied).expect("read the seeded session"),
+            "a sessao que ja estava la",
+            "the first session must survive"
+        );
+
+        let written: Value = serde_json::from_str(
+            &fs::read_to_string(dir.join(&meta.filename)).expect("read the new session"),
+        )
+        .expect("the new session is json");
+        assert_eq!(
+            written["id"], meta.id,
+            "the header id has to name the file it was written to, or delete hits the wrong one"
+        );
+
         let _ = fs::remove_dir_all(&dir);
     }
 }
