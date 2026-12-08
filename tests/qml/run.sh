@@ -58,6 +58,9 @@ run_case() {
 run_case tst_record_mask.qml "$root" || failures=$((failures + 1))
 run_case tst_save_current.qml "$root" || failures=$((failures + 1))
 run_case tst_fetch_guard.qml "$work/nobin" || failures=$((failures + 1))
+run_case tst_process_deadline.qml "$root" || failures=$((failures + 1))
+run_case tst_process_deadline_failed_start.qml "$root" || failures=$((failures + 1))
+run_case tst_helper_answer.qml "$root" || failures=$((failures + 1))
 
 if [ "$failures" -ne 0 ]; then
     printf '\n%s caso(s) falharam\n' "$failures" >&2

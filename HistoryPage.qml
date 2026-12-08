@@ -233,49 +233,29 @@ Column {
     }
   }
 
-  // Backstop for the replay guard. A helper that fails to start raises no
-  // `exited` (Quickshell only warns), so the guard set in fetchProcessWindow
-  // would stay up and the page would stop inspecting without an error.
-  // ProcessDeadline cannot cover this: it arms on process.running, which is
-  // false when the start failed. Longer than the inspect deadline, so a helper
-  // that starts and then wedges is still ended by ProcessDeadline first.
-  property int fetchGuardBudgetMs: 16000
+  // Budget for `record inspect`, which is the one helper behind a guard. The
+  // deadline covers both ways that guard can get stuck: a helper that wedges
+  // and a helper that never starts, neither of which raises `exited`.
+  property int inspectBudgetMs: 15000
 
-  Timer {
-    id: fetchGuardWatchdog
-    interval: historyPage.fetchGuardBudgetMs
-    repeat: false
-    onTriggered: {
-      if (!historyPage.isFetchingWindow) return
-      console.warn("perfo: record inspect never answered; releasing the replay guard")
-      historyPage.isFetchingWindow = false
-      historyPage.sessionNotification = "Perfo did not answer - replay paused"
-      sessionNotificationTimer.restart()
+  /// Releases the replay guard when the inspect deadline gave up instead of
+  /// the helper answering. A normal exit clears the guard in `onExited`, so
+  /// this only has work to do for "never-started" and "abandoned".
+  function releaseFetchGuard(reason) {
+    if (!historyPage.isFetchingWindow) {
+      return
     }
+    console.warn("perfo: record inspect " + reason
+                 + "; releasing the replay guard")
+    historyPage.isFetchingWindow = false
+    historyPage.sessionNotification = "Perfo did not answer - replay paused"
+    sessionNotificationTimer.restart()
   }
 
-  // A helper answers in one shot and its buffer is cleared before each run, so
-  // this is a ceiling on ONE answer, not a ring over a stream. The honest
-  // worst case is `record timeline` on a long recording: 733 KB for two hours,
-  // growing linearly. 32 MiB is far above any real answer and still bounds a
-  // binary that is the wrong version, corrupt, or answering something else.
-  readonly property int maxHelperAnswerBytes: 32 * 1024 * 1024
-
-  /// Appends to a helper's buffer, or reports the overrun once. Returns the
-  /// buffer to keep, so the caller stops growing it after the ceiling.
-  function appendBounded(buffer, line, label) {
-    if (buffer.length >= historyPage.maxHelperAnswerBytes) {
-      return buffer
-    }
-    var next = buffer + line
-    if (next.length >= historyPage.maxHelperAnswerBytes) {
-      console.warn("perfo: " + label + " answer passed "
-                   + historyPage.maxHelperAnswerBytes + " bytes; discarding it")
-      historyPage.sessionNotification = "Reply from perfo was too large"
-      sessionNotificationTimer.restart()
-      return ""
-    }
-    return next
+  /// Reports a reply that passed `HelperAnswer.maxBytes` and was thrown away.
+  function reportOversizedAnswer(label) {
+    historyPage.sessionNotification = "Reply from perfo was too large"
+    sessionNotificationTimer.restart()
   }
 
   Process {
@@ -284,17 +264,15 @@ Column {
     property string pendingRecId: ""
     property bool pendingAutoPlay: false
     property bool pendingScrubToEnd: false
-    property string outputBuffer: ""
-    stdout: SplitParser {
-      onRead: function(line) {
-        loadTimelineProc.outputBuffer =
-          historyPage.appendBounded(loadTimelineProc.outputBuffer, line, "record timeline")
-      }
+    stdout: HelperAnswer {
+      id: timelineAnswer
+      label: "record timeline"
+      onOverflow: function(label) { historyPage.reportOversizedAnswer(label) }
     }
     onExited: function(exitCode, exitStatus) {
-      if (exitCode === 0 && outputBuffer.length > 0) {
+      if (exitCode === 0 && !timelineAnswer.overflowed && timelineAnswer.text.length > 0) {
         try {
-          var data = JSON.parse(outputBuffer)
+          var data = JSON.parse(timelineAnswer.text)
           historyPage.applyLoadedTimeline(data, pendingRecPath, pendingRecId, pendingAutoPlay, pendingScrubToEnd)
         } catch(e) {
           console.warn("Failed to parse timeline output:", e)
@@ -311,19 +289,16 @@ Column {
   Process {
     id: inspectProc
     property int requestedIndex: -1
-    property string outputBuffer: ""
-    stdout: SplitParser {
-      onRead: function(line) {
-        inspectProc.outputBuffer =
-          historyPage.appendBounded(inspectProc.outputBuffer, line, "record inspect")
-      }
+    stdout: HelperAnswer {
+      id: inspectAnswer
+      label: "record inspect"
+      onOverflow: function(label) { historyPage.reportOversizedAnswer(label) }
     }
     onExited: function(exitCode, exitStatus) {
       historyPage.isFetchingWindow = false
-      fetchGuardWatchdog.stop()
-      if (exitCode === 0 && outputBuffer.length > 0) {
+      if (exitCode === 0 && !inspectAnswer.overflowed && inspectAnswer.text.length > 0) {
         try {
-          var data = JSON.parse(outputBuffer)
+          var data = JSON.parse(inspectAnswer.text)
           if (data && data.slices) {
             var cache = Object.assign({}, historyPage.windowProcessCache)
             for (var i = 0; i < data.slices.length; i++) {
@@ -360,13 +335,19 @@ Column {
   Process {
     id: listRecordingsProc
     command: [historyPage.perfoBinPath, "record", "list"]
-    stdout: SplitParser {
-      onRead: function(line) {
-        try {
-          historyPage.savedRecordings = JSON.parse(line)
-        } catch(e) {
-          console.warn("Failed to parse recordings list:", e)
-        }
+    stdout: HelperAnswer {
+      id: listAnswer
+      label: "record list"
+      onOverflow: function(label) { historyPage.reportOversizedAnswer(label) }
+    }
+    onExited: function(exitCode, exitStatus) {
+      if (exitCode !== 0 || listAnswer.overflowed || listAnswer.text.length === 0) {
+        return
+      }
+      try {
+        historyPage.savedRecordings = JSON.parse(listAnswer.text)
+      } catch(e) {
+        console.warn("Failed to parse recordings list:", e)
       }
     }
   }
@@ -384,19 +365,24 @@ Column {
         payloadToSend = ""
       }
     }
-    stdout: SplitParser {
-      onRead: function(line) {
+    stdout: HelperAnswer {
+      id: saveAnswer
+      label: "recording save"
+      onOverflow: function(label) { historyPage.reportOversizedAnswer(label) }
+    }
+    onExited: function(exitCode, exitStatus) {
+      if (!saveAnswer.overflowed && saveAnswer.text.length > 0) {
         try {
-          var res = JSON.parse(line)
+          var res = JSON.parse(saveAnswer.text)
           if (res && res.path) {
             saveRecordingProc.lastSavedPath = res.path
             saveRecordingProc.lastSavedId = res.id || ""
             saveRecordingProc.lastSavedDuration = res.duration || ""
           }
-        } catch(e) {}
+        } catch(e) {
+          console.warn("Failed to parse save result:", e)
+        }
       }
-    }
-    onExited: function(exitCode, exitStatus) {
       if (exitCode === 0) {
         var dur = saveRecordingProc.lastSavedDuration.length > 0 ? saveRecordingProc.lastSavedDuration : "session"
         historyPage.sessionNotification = "Saved " + dur + " to disk!"
@@ -424,6 +410,7 @@ Column {
 
   function refreshRecordings() {
     listRecordingsProc.running = false
+    listAnswer.reset()
     listRecordingsProc.command = [historyPage.perfoBinPath, "record", "list"]
     listRecordingsProc.running = true
   }
@@ -2526,6 +2513,7 @@ Column {
     if (saveRecordingProc.running) {
       saveRecordingProc.running = false
     }
+    saveAnswer.reset()
     saveRecordingProc.payloadToSend = jsonStr
     saveRecordingProc.command = [
       historyPage.perfoBinPath,
@@ -2560,7 +2548,12 @@ Column {
   // only when one wedges in the field.
   ProcessDeadline { process: listRecordingsProc; label: "record list"; budgetMs: 10000 }
   ProcessDeadline { process: loadTimelineProc; label: "record timeline"; budgetMs: 60000 }
-  ProcessDeadline { process: inspectProc; label: "record inspect"; budgetMs: 15000 }
+  ProcessDeadline {
+    process: inspectProc
+    label: "record inspect"
+    budgetMs: historyPage.inspectBudgetMs
+    onSettled: function(reason) { historyPage.releaseFetchGuard(reason) }
+  }
   ProcessDeadline { process: saveRecordingProc; label: "recording save"; budgetMs: 60000 }
   ProcessDeadline { process: deleteRecordingProc; label: "record delete"; budgetMs: 10000 }
   ProcessDeadline { process: exportProc; label: "export"; budgetMs: 30000 }
@@ -2572,8 +2565,7 @@ Column {
       return
     }
     isFetchingWindow = true
-    fetchGuardWatchdog.restart()
-    inspectProc.outputBuffer = ""
+    inspectAnswer.reset()
     inspectProc.requestedIndex = idx
     inspectProc.command = [
       historyPage.perfoBinPath,
@@ -2649,7 +2641,7 @@ Column {
     loadTimelineProc.pendingRecId = recId
     loadTimelineProc.pendingAutoPlay = autoPlay || false
     loadTimelineProc.pendingScrubToEnd = scrubToEnd || false
-    loadTimelineProc.outputBuffer = ""
+    timelineAnswer.reset()
     loadTimelineProc.command = [
       historyPage.perfoBinPath,
       "record",

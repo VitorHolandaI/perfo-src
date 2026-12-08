@@ -18,8 +18,10 @@ carrega `PERFO_ROOT/Panel.qml` por URL, sem cópia.
   `~/.local/share`), cria uma cópia sem `bin/perfo` e roda cada caso, lendo a
   linha `RESULT` que o caso imprime. Sai 1 se qualquer caso falhar.
 - `Harness.qml` — carrega o `Panel.qml` real, injeta o `hostWidget` e entrega
-  `page` (a `HistoryPage`). Imprime `RESULT PASS|FAIL <caso>`, que é o contrato
-  com o `run.sh`.
+  `page` (a `HistoryPage`). Delega o veredito ao `Verdict.qml`.
+- `Verdict.qml` — imprime `RESULT PASS|FAIL <caso> :: <motivos>`, que é o
+  contrato com o `run.sh`. Fica separado do `Harness` porque os casos de
+  componente não carregam o painel.
 - `tst_record_mask.qml` — o atalho "selecionar tudo" precisa ciclar
   ALL → um subsistema → ALL. Protege contra esquecer uma flag no ramo "liga
   tudo", que deixava `recordTemp` desligado para sempre.
@@ -28,8 +30,24 @@ carrega `PERFO_ROOT/Panel.qml` por URL, sem cópia.
   `processes`), então re-salvar gerava cópia sem tabela de processos. Também
   cobre o caso oposto: o buffer ao vivo continua salvável.
 - `tst_fetch_guard.qml` — `isFetchingWindow` tem que ser liberado mesmo quando o
-  helper não inicia. Rodado contra a cópia sem binário: `onExited` nunca chega e
-  o `ProcessDeadline` não arma, porque ele depende de `process.running`.
+  helper não inicia. Rodado contra a cópia sem binário: `onExited` nunca chega,
+  então quem libera o guard é o `settled` do `ProcessDeadline` do inspect. Este
+  caso cobre os dois ligados, de ponta a ponta.
+- `tst_process_deadline.qml` — um helper que estoura o prazo tem que morrer de
+  fato. Instancia o `ProcessDeadline.qml` direto contra
+  `sh -c "trap '' TERM; sleep 600"`: `running = false` manda só SIGTERM, que
+  esse filho ignora, então o caso falha se não houver escalonamento para
+  SIGKILL via `Process.signal(9)`.
+- `tst_process_deadline_failed_start.qml` — um start que falha não produz
+  `exited` nem borda de subida em `running`, só um `runningChanged(false)`
+  solitário. O caso exige que o deadline traduza isso em
+  `settled("never-started")`, que é o que libera o guard de quem chamou.
+- `tst_helper_answer.qml` — o teto de resposta tem que valer antes de qualquer
+  buffer de linha, e uma resposta grande tem que ser rejeitada inteira. Joga
+  2 MiB sem nenhum `\n` no `HelperAnswer.qml`: com o `splitMarker` padrão o
+  parser guardaria tudo e o teto nunca seria consultado; zerar o buffer no
+  estouro também não serve, porque ele volta a encher do meio da resposta e
+  esse rabo chega no `JSON.parse` como se fosse a resposta.
 - `stubs/` — módulos `qs.Commons`/`qs.Ui` mínimos, só para o QML carregar.
 
 ## Como rodar
@@ -42,6 +60,11 @@ Precisa de sessão Wayland (é quickshell de verdade):
 
 ## Fluxo
 
-`run.sh` → `quickshell -p tst_*.qml` → `Harness.qml` carrega `Panel.qml` do
-`PERFO_ROOT` → o caso afirma sobre a `HistoryPage` viva → imprime `RESULT` →
-`run.sh` mata o processo e traduz para código de saída.
+Há dois formatos de caso. Os de página: `run.sh` → `quickshell -p tst_*.qml` →
+`Harness.qml` carrega `Panel.qml` do `PERFO_ROOT` → o caso afirma sobre a
+`HistoryPage` viva. Os de componente (`tst_process_deadline*`,
+`tst_helper_answer`): sem `Harness`, o caso monta o componente sozinho com
+`Qt.createComponent("file://$PERFO_ROOT/<Componente>.qml")` e orçamentos curtos,
+porque o que está sob teste é o componente e não a página. Os dois terminam
+igual: imprimem `RESULT`, e o `run.sh` mata o processo e traduz para código de
+saída.
