@@ -266,6 +266,7 @@ Column {
     property bool pendingScrubToEnd: false
     stdout: HelperAnswer {
       id: timelineAnswer
+      process: loadTimelineProc
       label: "record timeline"
       onOverflow: function(label) { historyPage.reportOversizedAnswer(label) }
     }
@@ -291,6 +292,7 @@ Column {
     property int requestedIndex: -1
     stdout: HelperAnswer {
       id: inspectAnswer
+      process: inspectProc
       label: "record inspect"
       onOverflow: function(label) { historyPage.reportOversizedAnswer(label) }
     }
@@ -337,6 +339,7 @@ Column {
     command: [historyPage.perfoBinPath, "record", "list"]
     stdout: HelperAnswer {
       id: listAnswer
+      process: listRecordingsProc
       label: "record list"
       onOverflow: function(label) { historyPage.reportOversizedAnswer(label) }
     }
@@ -367,6 +370,7 @@ Column {
     }
     stdout: HelperAnswer {
       id: saveAnswer
+      process: saveRecordingProc
       label: "recording save"
       onOverflow: function(label) { historyPage.reportOversizedAnswer(label) }
     }
@@ -410,7 +414,6 @@ Column {
 
   function refreshRecordings() {
     listRecordingsProc.running = false
-    listAnswer.reset()
     listRecordingsProc.command = [historyPage.perfoBinPath, "record", "list"]
     listRecordingsProc.running = true
   }
@@ -2513,7 +2516,6 @@ Column {
     if (saveRecordingProc.running) {
       saveRecordingProc.running = false
     }
-    saveAnswer.reset()
     saveRecordingProc.payloadToSend = jsonStr
     saveRecordingProc.command = [
       historyPage.perfoBinPath,
@@ -2565,7 +2567,6 @@ Column {
       return
     }
     isFetchingWindow = true
-    inspectAnswer.reset()
     inspectProc.requestedIndex = idx
     inspectProc.command = [
       historyPage.perfoBinPath,
@@ -2641,7 +2642,6 @@ Column {
     loadTimelineProc.pendingRecId = recId
     loadTimelineProc.pendingAutoPlay = autoPlay || false
     loadTimelineProc.pendingScrubToEnd = scrubToEnd || false
-    timelineAnswer.reset()
     loadTimelineProc.command = [
       historyPage.perfoBinPath,
       "record",

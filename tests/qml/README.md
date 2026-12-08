@@ -48,6 +48,11 @@ carrega `PERFO_ROOT/Panel.qml` por URL, sem cópia.
   parser guardaria tudo e o teto nunca seria consultado; zerar o buffer no
   estouro também não serve, porque ele volta a encher do meio da resposta e
   esse rabo chega no `JSON.parse` como se fosse a resposta.
+- `tst_helper_answer_reset.qml` — a resposta de uma execução não pode grudar na
+  da seguinte. `refreshRecordings()` é chamado de quatro lugares, então duas
+  execuções se sobrepõem na prática; com o buffer zerado por quem pede, o
+  `[...][...]` não parseava. Foi pego rodando o widget de verdade, não aqui, e
+  o teste existe para que não volte.
 - `stubs/` — módulos `qs.Commons`/`qs.Ui` mínimos, só para o QML carregar.
 
 ## Como rodar

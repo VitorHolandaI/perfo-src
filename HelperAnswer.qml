@@ -10,12 +10,21 @@
 // buffer and carrying on means the buffer refills from the middle of the reply
 // and that tail reaches JSON.parse as if it were the answer.
 //
-// Case: tests/qml/tst_helper_answer.qml.
+// Cases: tests/qml/tst_helper_answer.qml and
+// tests/qml/tst_helper_answer_reset.qml.
 
+import QtQuick
 import Quickshell.Io
 
 SplitParser {
   id: answer
+
+  /// The helper whose stdout this collects. Clearing on `started` rather than
+  /// where the caller asks for a run is what keeps two overlapping runs from
+  /// concatenating: `refreshRecordings()` fires from Component.onCompleted,
+  /// onVisibleChanged and after a save, and the glued `[...][...]` did not
+  /// parse.
+  required property var process
 
   /// A name for the log line, so an overrun says which helper produced it.
   property string label: "helper"
@@ -43,6 +52,11 @@ SplitParser {
   }
 
   splitMarker: ""
+
+  property Connections watch: Connections {
+    target: answer.process
+    function onStarted() { answer.reset() }
+  }
 
   onRead: function(chunk) {
     if (answer.overflowed) {

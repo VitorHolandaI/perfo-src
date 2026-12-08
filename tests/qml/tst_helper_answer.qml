@@ -33,7 +33,7 @@ ShellRoot {
       judge.report("helper-answer-cap", test.failures)
       return
     }
-    test.answer = comp.createObject(test, { label: "flood", maxBytes: 100000 })
+    test.answer = comp.createObject(test, { process: flood, label: "flood", maxBytes: 100000 })
     if (!test.answer) {
       test.failures.push("HelperAnswer nao instanciou")
       judge.report("helper-answer-cap", test.failures)
