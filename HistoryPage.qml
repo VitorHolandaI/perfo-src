@@ -238,6 +238,9 @@ Column {
   // and a helper that never starts, neither of which raises `exited`.
   property int inspectBudgetMs: 15000
 
+  /// Separado so para o caso de regressao poder encurtar o prazo.
+  property int exportBudgetMs: 30000
+
   /// Releases the replay guard when the inspect deadline gave up instead of
   /// the helper answering. A normal exit clears the guard in `onExited`, so
   /// this only has work to do for "never-started" and "abandoned".
@@ -250,6 +253,28 @@ Column {
     historyPage.isFetchingWindow = false
     historyPage.sessionNotification = "Perfo did not answer - replay paused"
     sessionNotificationTimer.restart()
+  }
+
+  /// Reports a helper the deadline had to settle instead of one that
+  /// answered. Every message these helpers produce comes from their
+  /// `onExited`, and a start that fails raises none, so without this a click
+  /// on SAVE, DELETE or EXPORT reported nothing at all.
+  function reportSettledHelper(label, reason) {
+    if (reason === "ended" || reason === "killed") {
+      // O `exited` chegou, entao o handler normal do helper ja falou.
+      return
+    }
+    historyPage.sessionNotification = label + " did not run"
+    sessionNotificationTimer.restart()
+  }
+
+  /// O export tem canal de mensagem proprio, mostrado na mesma faixa.
+  function reportSettledExport(reason) {
+    if (reason === "ended" || reason === "killed") {
+      return
+    }
+    historyPage.exportStatus = "Export did not run"
+    exportStatusTimer.restart()
   }
 
   /// Reports a reply that passed `HelperAnswer.maxBytes` and was thrown away.
@@ -2548,17 +2573,46 @@ Column {
   // One deadline per helper. `ProcessDeadline` arms itself from the process it
   // watches, so adding a helper without a deadline is visible here rather than
   // only when one wedges in the field.
-  ProcessDeadline { process: listRecordingsProc; label: "record list"; budgetMs: 10000 }
-  ProcessDeadline { process: loadTimelineProc; label: "record timeline"; budgetMs: 60000 }
+  ProcessDeadline {
+    id: listDeadline
+    process: listRecordingsProc
+    label: "record list"
+    budgetMs: 10000
+    onSettled: function(reason) { historyPage.reportSettledHelper(listDeadline.label, reason) }
+  }
+  ProcessDeadline {
+    id: timelineDeadline
+    process: loadTimelineProc
+    label: "record timeline"
+    budgetMs: 60000
+    onSettled: function(reason) { historyPage.reportSettledHelper(timelineDeadline.label, reason) }
+  }
   ProcessDeadline {
     process: inspectProc
     label: "record inspect"
     budgetMs: historyPage.inspectBudgetMs
     onSettled: function(reason) { historyPage.releaseFetchGuard(reason) }
   }
-  ProcessDeadline { process: saveRecordingProc; label: "recording save"; budgetMs: 60000 }
-  ProcessDeadline { process: deleteRecordingProc; label: "record delete"; budgetMs: 10000 }
-  ProcessDeadline { process: exportProc; label: "export"; budgetMs: 30000 }
+  ProcessDeadline {
+    id: saveDeadline
+    process: saveRecordingProc
+    label: "recording save"
+    budgetMs: 60000
+    onSettled: function(reason) { historyPage.reportSettledHelper(saveDeadline.label, reason) }
+  }
+  ProcessDeadline {
+    id: deleteDeadline
+    process: deleteRecordingProc
+    label: "record delete"
+    budgetMs: 10000
+    onSettled: function(reason) { historyPage.reportSettledHelper(deleteDeadline.label, reason) }
+  }
+  ProcessDeadline {
+    process: exportProc
+    label: "export"
+    budgetMs: historyPage.exportBudgetMs
+    onSettled: function(reason) { historyPage.reportSettledExport(reason) }
+  }
 
   function fetchProcessWindow(idx) {
     if (!loadedSessionPath || loadedSessionPath.length === 0) return

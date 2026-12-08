@@ -53,6 +53,20 @@ carrega `PERFO_ROOT/Panel.qml` por URL, sem cópia.
   execuções se sobrepõem na prática; com o buffer zerado por quem pede, o
   `[...][...]` não parseava. Foi pego rodando o widget de verdade, não aqui, e
   o teste existe para que não volte.
+- `tst_export_settles.qml` — um helper que não inicia não pode deixar o usuário
+  no silêncio. `exportReport()` só avisa em `onExited`, e um start que falha não
+  produz `exited`: o clique em EXPORT não dizia nada. Rodado contra a cópia sem
+  binário. O caso afirma antes que o `exportReport` chegou no helper, porque com
+  `activeHistory` vazio ele retorna em "No history to export" e o teste passaria
+  sem exercitar nada.
+- `one_case.sh` — roda um caso só e imprime a linha `RESULT`. Existe para o
+  `mutations.py`; para rodar a suíte use o `run.sh`.
+- `mutations.py` — prova que cada caso discrimina. Para cada um aplica uma
+  mutação que quebra o mecanismo que ele afirma cobrir e exige que o caso fique
+  vermelho. Dois casos desta suíte passavam por engano antes disso existir, um
+  deles justamente o do teto de resposta: o EOF do `SplitParser` despeja o resto
+  como uma linha final, então o teto disparava de qualquer jeito e o caso não
+  media o que importava. Caso novo entra aqui no mesmo commit.
 - `stubs/` — módulos `qs.Commons`/`qs.Ui` mínimos, só para o QML carregar.
 
 ## Como rodar
@@ -60,7 +74,8 @@ carrega `PERFO_ROOT/Panel.qml` por URL, sem cópia.
 Precisa de sessão Wayland (é quickshell de verdade):
 
 ```sh
-./tests/qml/run.sh
+./tests/qml/run.sh          # a suite
+python3 tests/qml/mutations.py   # prova que os casos discriminam
 ```
 
 ## Fluxo

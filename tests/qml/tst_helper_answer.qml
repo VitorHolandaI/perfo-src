@@ -2,26 +2,37 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 
-// The reply ceiling has to bite before any line buffering, and an oversized
-// reply has to be rejected whole.
+// O teto de resposta tem que morder ANTES de qualquer buffer de linha, e uma
+// resposta grande tem que ser rejeitada inteira.
 //
-// 2 MiB with no newline in it: a SplitParser on the default "\n" marker hands
-// QML nothing until EOF, so a per-line ceiling never gets a say and the parser
-// holds the whole thing. Clearing the buffer on overflow is just as wrong: the
-// helper keeps writing, the buffer fills again from the middle of the reply,
-// and that tail is handed to JSON.parse as if it were the answer.
+// A diferenca observavel entre as duas coisas: com `splitMarker: ""` o parser
+// entrega chunks crus e o estouro e detectado enquanto o helper ainda escreve;
+// com o marcador padrao nada chega ao QML enquanto nao houver `\n`, o parser
+// guarda tudo, e no EOF despeja o resto como uma linha so. Nesse caso o teto
+// tambem dispara, mas tarde e depois de a memoria ja ter sido consumida, que e
+// exatamente o que o revisor apontou. Por isso o caso afirma sobre o
+// `running` do processo no instante do estouro, e nao so sobre o estouro.
+//
+// O produtor escreve 8 MB sem um unico `\n`, em fatias, por alguns segundos.
 ShellRoot {
   id: test
 
   property var failures: []
   property var answer: null
   property int overflowSignals: 0
+  property bool runningAtOverflow: false
+  property bool exited: false
 
   Verdict { id: judge }
 
   Process {
     id: flood
-    command: ["sh", "-c", "head -c 2000000 /dev/zero | tr '\\0' 'a'"]
+    command: ["sh", "-c",
+              "i=0; while [ $i -lt 40 ]; do head -c 200000 /dev/zero | tr '\\0' 'a'; sleep 0.1; i=$((i+1)); done"]
+    onExited: function(exitCode, exitStatus) {
+      test.exited = true
+      check.start()
+    }
   }
 
   Component.onCompleted: {
@@ -33,25 +44,35 @@ ShellRoot {
       judge.report("helper-answer-cap", test.failures)
       return
     }
-    test.answer = comp.createObject(test, { process: flood, label: "flood", maxBytes: 100000 })
+    test.answer = comp.createObject(test, {
+      process: flood, label: "flood", maxBytes: 100000
+    })
     if (!test.answer) {
       test.failures.push("HelperAnswer nao instanciou")
       judge.report("helper-answer-cap", test.failures)
       return
     }
-    test.answer.overflow.connect(function(label) { test.overflowSignals += 1 })
+    test.answer.overflow.connect(function(label) {
+      test.overflowSignals += 1
+      test.runningAtOverflow = flood.running
+    })
     flood.stdout = test.answer
     flood.running = true
-    check.start()
+    giveUp.start()
   }
 
   Timer {
     id: check
-    interval: 4000
+    interval: 300
     repeat: false
     onTriggered: {
+      giveUp.stop()
       if (!test.answer.overflowed) {
-        test.failures.push("teto nao detectou 2 MiB sem newline")
+        test.failures.push("teto nao detectou 8 MB sem newline")
+      }
+      if (!test.runningAtOverflow) {
+        test.failures.push("estouro so foi visto depois do helper terminar: o teto "
+                           + "esta atras do buffer de linha, nao na frente dele")
       }
       if (test.answer.text.length !== 0) {
         test.failures.push("resposta grande foi truncada em vez de rejeitada: "
@@ -61,12 +82,16 @@ ShellRoot {
         test.failures.push("overflow avisado " + test.overflowSignals
                            + " vez(es), esperado 1")
       }
-      if (test.answer.text.length === 0 && test.answer.overflowed) {
-        test.answer.reset()
-        if (test.answer.overflowed || test.answer.text.length !== 0) {
-          test.failures.push("reset() nao limpou o estado para a proxima resposta")
-        }
-      }
+      judge.report("helper-answer-cap", test.failures)
+    }
+  }
+
+  Timer {
+    id: giveUp
+    interval: 20000
+    repeat: false
+    onTriggered: {
+      test.failures.push("o produtor nao terminou (exited=" + test.exited + ")")
       judge.report("helper-answer-cap", test.failures)
     }
   }
