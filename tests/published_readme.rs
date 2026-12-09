@@ -13,23 +13,29 @@ const PUBLISHED_README: &str = "dist/README.md";
 
 /// Every path the bundle manifest records a digest for.
 ///
-/// `release.yml` keeps that list by hand, separately from the `cp` allowlist,
-/// so the two drift: `ProcessDeadline.qml` and `THIRD_PARTY_NOTICES.md` were
-/// published with no digest until this test existed. The reviewer's evidence
-/// chain is "bundle.json lists a matching SHA-256 for each published file", so
-/// a gap there is a gap in the release's own provenance.
+/// `release.yml` once kept the whole list by hand, separately from the `cp`
+/// allowlist, so the two drifted: `ProcessDeadline.qml` and
+/// `THIRD_PARTY_NOTICES.md` were published with no digest until this test
+/// existed, and `HelperAnswer.qml` repeated it because the suite was not run
+/// on a commit that touched no Rust. The `.qml` half now comes from the same
+/// glob the `cp` line uses, so only the handful of non-`.qml` entries are
+/// still written twice. The reviewer's evidence chain is "bundle.json lists a
+/// matching SHA-256 for each published file", so a gap there is a gap in the
+/// release's own provenance.
 fn bundled_paths(repo: &Path) -> HashSet<String> {
     let workflow = std::fs::read_to_string(repo.join(RELEASE_WORKFLOW))
         .unwrap_or_else(|e| panic!("cannot read {RELEASE_WORKFLOW}: {e}"));
     let start = workflow
         .find("tracked = [")
         .unwrap_or_else(|| panic!("no `tracked = [` list in {RELEASE_WORKFLOW}"));
+    // The list spans a comprehension and a literal, so it ends at the closing
+    // bracket that sits alone on its own line, not at the first `]`.
     let end = workflow[start..]
-        .find(']')
+        .find("\n          ]")
         .unwrap_or_else(|| panic!("unterminated `tracked` list in {RELEASE_WORKFLOW}"));
 
     let mut bundled = HashSet::new();
-    for line in workflow[start..start + end].lines().skip(1) {
+    for line in workflow[start..start + end].lines() {
         let Some(open_quote) = line.find('\'') else {
             continue;
         };
@@ -37,9 +43,25 @@ fn bundled_paths(repo: &Path) -> HashSet<String> {
         let Some(close_quote) = rest.find('\'') else {
             continue;
         };
-        bundled.insert(rest[..close_quote].to_string());
+        let name = &rest[..close_quote];
+        if name == "*.qml" {
+            bundled.extend(qml_in_root(repo));
+        } else {
+            bundled.insert(name.to_string());
+        }
     }
     bundled
+}
+
+/// The `.qml` files at the repository root, which is what `*.qml` expands to
+/// in both halves of `release.yml`.
+fn qml_in_root(repo: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(repo).expect("cannot list the repository root");
+    entries
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| name.ends_with(".qml"))
+        .collect()
 }
 
 /// Every path the release workflow copies into the distribution repository.
@@ -64,13 +86,7 @@ fn published_paths(repo: &Path) -> HashSet<String> {
         .filter(|t| !t.contains("$DIST"))
     {
         if token == "*.qml" {
-            let entries = std::fs::read_dir(repo).expect("cannot list the repository root");
-            published.extend(
-                entries
-                    .flatten()
-                    .filter_map(|e| e.file_name().into_string().ok())
-                    .filter(|name| name.ends_with(".qml")),
-            );
+            published.extend(qml_in_root(repo));
         } else {
             published.insert(token.to_string());
         }

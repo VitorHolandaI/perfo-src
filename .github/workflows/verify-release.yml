@@ -23,6 +23,15 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
+      # The source checkout below lands on whatever commit the release claims,
+      # and releases older than this script do not carry it. Taking it from the
+      # dispatched ref first keeps every past release verifiable.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Keep the bundle checker out of the way of the source checkout
+        run: cp scripts/verify_bundle.py "$RUNNER_TEMP/verify_bundle.py"
+
       - name: Fetch the published tree
         env:
           GH_TOKEN: ${{ github.token }}
@@ -80,32 +89,7 @@ jobs:
       - name: bundle.json entries match the published tree
         run: |
           set -euo pipefail
-          python3 -c "
-          import hashlib, json, os, stat, sys
-          root = os.environ['RUNNER_TEMP'] + '/dist'
-          receipt = json.load(open(os.path.join(root, 'bundle.json')))
-          bad = []
-          for f in receipt['files']:
-              p = os.path.join(root, f['path'])
-              if not os.path.isfile(p):
-                  bad.append(f'{f[\"path\"]}: not a regular file'); continue
-              digest = hashlib.sha256(open(p, 'rb').read()).hexdigest()
-              mode = '{:04o}'.format(stat.S_IMODE(os.lstat(p).st_mode))
-              if digest != f['sha256']: bad.append(f'{f[\"path\"]}: sha256 mismatch')
-              if os.path.getsize(p) != f['size']: bad.append(f'{f[\"path\"]}: size mismatch')
-              if mode != f['mode']: bad.append(f'{f[\"path\"]}: mode mismatch')
-          # Anything shipped but unlisted is unreceipted, which is the same
-          # problem from the other direction.
-          listed = {f['path'] for f in receipt['files']}
-          for dirpath, dirnames, filenames in os.walk(root):
-              dirnames[:] = [d for d in dirnames if d != '.git']
-              for name in filenames:
-                  rel = os.path.relpath(os.path.join(dirpath, name), root)
-                  if rel not in listed and rel != 'bundle.json':
-                      bad.append(f'{rel}: shipped but not in bundle.json')
-          if bad: sys.exit('\n'.join(bad))
-          print(f'{len(receipt[\"files\"])} receipt entries match the published tree')
-          "
+          python3 "$RUNNER_TEMP/verify_bundle.py" "$RUNNER_TEMP/dist"
 
       - name: Verify provenance attestation
         env:
