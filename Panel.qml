@@ -25,8 +25,15 @@ Panel {
   /// from outside, so a test could not see what the strip shows.
   readonly property string dashCpuTempText: root.snapshot
     ? root.coolingLabel("CPU", root.snapshot.cpu_temp_c) : "CPU --"
-  readonly property string dashGpuTempText: root.snapshot
-    ? root.coolingLabel("GPU", root.hottestOf(root.gpus(), "temperature_c")) : "GPU --"
+  /// Empty when nothing on this machine answers with a GPU temperature. An
+  /// iGPU with no hwmon under /sys/class/drm never will, so "GPU --" there is
+  /// a column that is blank forever rather than a reading that is missing
+  /// right now. The CPU field keeps its "--": coretemp is close to universal,
+  /// so an absent reading there is news.
+  readonly property string dashGpuTempText: {
+    var hottest = root.snapshot ? root.hottestOf(root.gpus(), "temperature_c") : null
+    return hottest === null ? "" : root.coolingLabel("GPU", hottest)
+  }
   readonly property bool isSessionRecording: (typeof historyPageComp !== "undefined" && historyPageComp) ? historyPageComp.isSessionRecording : false
 
   // How many processes a saved recording carries per sample. Same knob and
@@ -512,7 +519,9 @@ Panel {
              spacing: Style.space(12)
              PlainText { width: root.metricValueWidth; text: root.snapshot ? "FANS " + root.fans().length : "FANS --"; color: root.foreground; font.family: root.fontFamily; font.pixelSize: Style.font.bodySmall }
              PlainText { width: root.metricValueWidth; text: root.dashCpuTempText; color: root.foreground; font.family: root.fontFamily; font.pixelSize: Style.font.bodySmall }
-             PlainText { width: root.metricValueWidth; text: root.dashGpuTempText; color: root.foreground; font.family: root.fontFamily; font.pixelSize: Style.font.bodySmall }
+             // A Row skips an invisible child entirely, spacing included, so
+             // the cooler and CPU fields keep their columns.
+             PlainText { visible: root.dashGpuTempText.length > 0; width: root.metricValueWidth; text: root.dashGpuTempText; color: root.foreground; font.family: root.fontFamily; font.pixelSize: Style.font.bodySmall }
           }
            PlainText { text: root.gpus().length > 0 ? "GPU " + root.gpus()[0].vendor + " " + (root.gpus()[0].usage_percent === null ? "--" : Number(root.gpus()[0].usage_percent).toFixed(0) + "%") : "GPU --"; color: root.foreground; font.family: root.fontFamily; font.pixelSize: Style.font.bodySmall }
            PlainText { text: "TOP PROCESSES"; color: root.foreground; opacity: 0.65; font.family: root.fontFamily; font.pixelSize: Style.font.caption }

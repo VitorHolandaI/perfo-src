@@ -38,7 +38,14 @@ Harness {
     })
 
     test.expect("CPU sem sensor", panel.dashCpuTempText, "CPU --")
-    test.expect("GPU sem sensor", panel.dashGpuTempText, "GPU --")
+    // An iGPU with no hwmon never answers, so a permanent "GPU --" would be a
+    // dead column. The field leaves the line instead.
+    test.expect("GPU sem sensor sai da linha", panel.dashGpuTempText, "")
+
+    // No GPU at all is the same case, and must not read as a missing sensor.
+    test.setDetailSnapshot({ fans: { fans: [] }, cpu_temp_c: 40, gpu: { devices: [] } })
+    test.expect("sem GPU nenhuma", panel.dashGpuTempText, "")
+    test.expect("CPU segue desenhada", panel.dashCpuTempText, "CPU 40C")
 
     test.verdict("dash-temperatures", test.failures)
   }

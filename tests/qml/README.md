@@ -56,6 +56,8 @@ carrega `PERFO_ROOT/Panel.qml` por URL, sem cópia.
   não a primeira, e sensor ausente vira `--` e não `0C`. Lê
   `dashCpuTempText`/`dashGpuTempText` em vez do `text` dos elementos porque um
   `id` que nada no `Panel.qml` referencia é otimizado fora e não existe de fora.
+  Cobre também os dois jeitos de não haver GPU, sem sensor e sem device: nos
+  dois o campo sai da linha em vez de virar uma coluna de `--` permanente.
   Temperatura de disco não entra: o perfil Dashboard não coleta.
 - `tst_helper_answer_reset.qml` — a resposta de uma execução não pode grudar na
   da seguinte. `refreshRecordings()` é chamado de quatro lugares, então duas

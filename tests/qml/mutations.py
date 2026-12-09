@@ -71,9 +71,14 @@ MUTATIONS = [
   "  // mutacao: sem auto-reset",
   "resposta nao e zerada no start do processo"),
  ("tst_dash_temperatures.qml", "root", "Panel.qml",
-  "    ? root.coolingLabel(\"GPU\", root.hottestOf(root.gpus(), \"temperature_c\")) : \"GPU --\"",
-  "    ? root.coolingLabel(\"GPU\", root.gpus().length > 0 ? root.gpus()[0].temperature_c : null) : \"GPU --\"",
+  "    var hottest = root.snapshot ? root.hottestOf(root.gpus(), \"temperature_c\") : null",
+  "    var hottest = root.snapshot && root.gpus().length > 0 ? root.gpus()[0].temperature_c : null",
   "a linha do dash mostra a primeira GPU em vez da mais quente"),
+
+ ("tst_dash_temperatures.qml", "root", "Panel.qml",
+  '    return hottest === null ? "" : root.coolingLabel("GPU", hottest)',
+  '    return root.coolingLabel("GPU", hottest)',
+  "GPU sem sensor volta a ocupar a linha com --"),
 
  ("tst_dash_temperatures.qml", "root", "Panel.qml",
   "    return whole === null ? name + \" --\" : name + \" \" + whole + \"C\"",
