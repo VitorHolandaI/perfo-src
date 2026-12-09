@@ -70,6 +70,20 @@ MUTATIONS = [
   }""",
   "  // mutacao: sem auto-reset",
   "resposta nao e zerada no start do processo"),
+ ("tst_dash_temperatures.qml", "root", "Panel.qml",
+  "    ? root.coolingLabel(\"GPU\", root.hottestOf(root.gpus(), \"temperature_c\")) : \"GPU --\"",
+  "    ? root.coolingLabel(\"GPU\", root.gpus().length > 0 ? root.gpus()[0].temperature_c : null) : \"GPU --\"",
+  "a linha do dash mostra a primeira GPU em vez da mais quente"),
+
+ ("tst_dash_temperatures.qml", "root", "Panel.qml",
+  "    return whole === null ? name + \" --\" : name + \" \" + whole + \"C\"",
+  "    return name + \" \" + (whole === null ? 0 : whole) + \"C\"",
+  "sensor ausente vira 0C em vez de --"),
+
+ ("tst_dash_temperatures.qml", "root", "Panel.qml",
+  "    return isFinite(n) ? Math.round(n) : null",
+  "    return isFinite(n) ? Math.floor(n) : null",
+  "temperatura truncada em vez de arredondada"),
 ]
 
 def run(case, tree):

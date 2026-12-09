@@ -19,6 +19,8 @@ carrega `PERFO_ROOT/Panel.qml` por URL, sem cópia.
   linha `RESULT` que o caso imprime. Sai 1 se qualquer caso falhar.
 - `Harness.qml` — carrega o `Panel.qml` real, injeta o `hostWidget` e entrega
   `page` (a `HistoryPage`). Delega o veredito ao `Verdict.qml`.
+  `setDetailSnapshot(s)` alimenta o painel com o snapshot que viria do shell,
+  para um caso poder escolher os números que a página desenha.
 - `Verdict.qml` — imprime `RESULT PASS|FAIL <caso> :: <motivos>`, que é o
   contrato com o `run.sh`. Fica separado do `Harness` porque os casos de
   componente não carregam o painel.
@@ -48,6 +50,13 @@ carrega `PERFO_ROOT/Panel.qml` por URL, sem cópia.
   parser guardaria tudo e o teto nunca seria consultado; zerar o buffer no
   estouro também não serve, porque ele volta a encher do meio da resposta e
   esse rabo chega no `JSON.parse` como se fosse a resposta.
+- `tst_dash_temperatures.qml` — a faixa do dash mostra CPU e GPU na linha dos
+  coolers. Afirma três coisas que uma implementação descuidada erra: o valor é
+  arredondado e não truncado (47.6 vira 48C), a GPU escolhida é a mais quente e
+  não a primeira, e sensor ausente vira `--` e não `0C`. Lê
+  `dashCpuTempText`/`dashGpuTempText` em vez do `text` dos elementos porque um
+  `id` que nada no `Panel.qml` referencia é otimizado fora e não existe de fora.
+  Temperatura de disco não entra: o perfil Dashboard não coleta.
 - `tst_helper_answer_reset.qml` — a resposta de uma execução não pode grudar na
   da seguinte. `refreshRecordings()` é chamado de quatro lugares, então duas
   execuções se sobrepõem na prática; com o buffer zerado por quem pede, o

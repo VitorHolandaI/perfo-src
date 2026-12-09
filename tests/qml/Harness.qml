@@ -12,6 +12,12 @@ ShellRoot {
 
   signal ready()
 
+  /// Feeds the panel the snapshot it would get from the shell. Cases that
+  /// assert on what a page draws need to choose the numbers it draws from.
+  function setDetailSnapshot(snapshot) {
+    host.detailSnapshot = snapshot
+  }
+
   QtObject {
     id: host
     property var snapshot: null
