@@ -23,6 +23,22 @@ runs at runtime: the binary and the widget never read these.
   bare `LICENSE`, and `ryu` ships BSL-1.0 as `LICENSE-BOOST`; neither file
   contains its own SPDX id.
 
+- `published_files.py` — a definicao unica do conjunto publicado: para cada
+  arquivo, o nome publicado e de onde ele sai neste repositorio. A metade
+  `.qml` vem da mesma glob que o `cp` do release usa, entao um widget novo nao
+  consegue ser publicado sem digest. Tres consumidores leem daqui: o
+  `release.yml` monta o `bundle.json`, o `verify-release.yml` compara a arvore
+  publicada com o commit de origem, e o `tests/published_readme.rs` confere a
+  lista contra a linha de `cp`. Toda vez que esse conjunto foi escrito duas
+  vezes, as duas copias divergiram.
+
+- `published_matches_source.py` — recebe a arvore de origem e a publicada e
+  prova que cada arquivo publicado e byte a byte igual ao commit de origem.
+  O `bin/perfo` fica de fora porque e saida de build, coberta pelo rebuild e
+  pela atestacao. Sem este passo, a metade QML do plugin so era conferida
+  contra o `bundle.json` que viaja na mesma arvore: quem pudesse alterar a
+  arvore publicada mudaria um widget e o digest dele junto, e tudo passaria.
+
 - `verify_bundle.py` — proves a published runtime tree is exactly what its
   `bundle.json` claims, in both directions: every receipt entry matches the file
   on disk by SHA-256, size and mode, and every published file has an entry.
@@ -45,6 +61,8 @@ runs at runtime: the binary and the widget never read these.
 python3 scripts/third_party_notices.py            # regenerate
 python3 scripts/third_party_notices.py --check     # CI gate
 python3 scripts/verify_bundle.py path/to/tree      # audit a published tree
+python3 scripts/published_files.py                 # the published set
+python3 scripts/published_matches_source.py . tree # published == source commit
 ```
 
 Regenerate the notices whenever `Cargo.lock` changes and commit the result.

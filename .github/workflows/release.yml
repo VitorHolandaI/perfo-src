@@ -91,25 +91,18 @@ jobs:
           VERSION="${{ steps.version.outputs.version }}"
 
           python3 -c "
-          import glob, hashlib, json, os, stat, sys
+          import hashlib, json, os, stat, sys
+          sys.path.insert(0, 'scripts')
+          from published_files import tracked_pairs
+
           version = '$VERSION'
           source_commit = '$SOURCE_COMMIT'
           build_run = '$BUILD_RUN'
 
-          # Paths are (published name, source path). README.md ships from
-          # dist/ because the root one carries a remote-script install path.
-          #
-          # The .qml set comes from the same glob the publish step copies with.
-          # A hand-written list diverged from that glob once: HelperAnswer.qml
-          # was published by the glob while the list gave it no digest, so the
-          # runtime tree carried a file bundle.json did not cover.
-          tracked = [(name, name) for name in sorted(glob.glob('*.qml'))] + [
-              ('manifest.json', 'manifest.json'),
-              ('THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_NOTICES.md'),
-              ('preview.png', 'preview.png'),
-              ('README.md', 'dist/README.md'),
-              ('LICENSE', 'LICENSE'),
-          ]
+          # The published set lives in scripts/published_files.py so that this
+          # job, verify-release.yml and tests/published_readme.rs all read one
+          # definition. Every time it was written down twice, the copies drifted.
+          tracked = tracked_pairs()
           files = []
           for published, source in tracked:
               if not os.path.exists(source):

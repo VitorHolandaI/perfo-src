@@ -13,48 +13,41 @@ const PUBLISHED_README: &str = "dist/README.md";
 
 /// Every path the bundle manifest records a digest for.
 ///
-/// `release.yml` once kept the whole list by hand, separately from the `cp`
-/// allowlist, so the two drifted: `ProcessDeadline.qml` and
-/// `THIRD_PARTY_NOTICES.md` were published with no digest until this test
-/// existed, and `HelperAnswer.qml` repeated it because the suite was not run
-/// on a commit that touched no Rust. The `.qml` half now comes from the same
-/// glob the `cp` line uses, so only the handful of non-`.qml` entries are
-/// still written twice. The reviewer's evidence chain is "bundle.json lists a
-/// matching SHA-256 for each published file", so a gap there is a gap in the
-/// release's own provenance.
+/// Asks `scripts/published_files.py`, which is the one definition the release
+/// workflow builds `bundle.json` from and `verify-release.yml` compares the
+/// published tree against. Writing the set down a second time here is exactly
+/// the mistake this test exists to catch: `ProcessDeadline.qml` and
+/// `THIRD_PARTY_NOTICES.md` shipped with no digest before it existed, and
+/// `HelperAnswer.qml` repeated it. The reviewer's evidence chain is
+/// "bundle.json lists a matching SHA-256 for each published file", so a gap
+/// there is a gap in the release's own provenance.
 fn bundled_paths(repo: &Path) -> HashSet<String> {
-    let workflow = std::fs::read_to_string(repo.join(RELEASE_WORKFLOW))
-        .unwrap_or_else(|e| panic!("cannot read {RELEASE_WORKFLOW}: {e}"));
-    let start = workflow
-        .find("tracked = [")
-        .unwrap_or_else(|| panic!("no `tracked = [` list in {RELEASE_WORKFLOW}"));
-    // The list spans a comprehension and a literal, so it ends at the closing
-    // bracket that sits alone on its own line, not at the first `]`.
-    let end = workflow[start..]
-        .find("\n          ]")
-        .unwrap_or_else(|| panic!("unterminated `tracked` list in {RELEASE_WORKFLOW}"));
+    let output = std::process::Command::new("python3")
+        .arg(repo.join("scripts/published_files.py"))
+        .arg(repo)
+        .output()
+        .unwrap_or_else(|e| panic!("cannot run scripts/published_files.py: {e}"));
+    assert!(
+        output.status.success(),
+        "scripts/published_files.py failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 
-    let mut bundled = HashSet::new();
-    for line in workflow[start..start + end].lines() {
-        let Some(open_quote) = line.find('\'') else {
-            continue;
-        };
-        let rest = &line[open_quote + 1..];
-        let Some(close_quote) = rest.find('\'') else {
-            continue;
-        };
-        let name = &rest[..close_quote];
-        if name == "*.qml" {
-            bundled.extend(qml_in_root(repo));
-        } else {
-            bundled.insert(name.to_string());
-        }
-    }
+    let listing = String::from_utf8(output.stdout).expect("the listing is utf-8");
+    let bundled: HashSet<String> = listing
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(published, _source)| published.to_string())
+        .collect();
+    assert!(
+        !bundled.is_empty(),
+        "the published set came back empty; this test would then pass vacuously"
+    );
     bundled
 }
 
 /// The `.qml` files at the repository root, which is what `*.qml` expands to
-/// in both halves of `release.yml`.
+/// in the workflow's `cp` line.
 fn qml_in_root(repo: &Path) -> Vec<String> {
     let entries = std::fs::read_dir(repo).expect("cannot list the repository root");
     entries

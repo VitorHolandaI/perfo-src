@@ -29,8 +29,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Keep the bundle checker out of the way of the source checkout
-        run: cp scripts/verify_bundle.py "$RUNNER_TEMP/verify_bundle.py"
+      - name: Keep the checkers out of the way of the source checkout
+        run: |
+          set -euo pipefail
+          cp scripts/verify_bundle.py scripts/published_matches_source.py \
+             scripts/published_files.py "$RUNNER_TEMP/"
 
       - name: Fetch the published tree
         env:
@@ -90,6 +93,15 @@ jobs:
         run: |
           set -euo pipefail
           python3 "$RUNNER_TEMP/verify_bundle.py" "$RUNNER_TEMP/dist"
+
+      - name: Published files match the source commit
+        run: |
+          set -euo pipefail
+          # bin/perfo is covered by the rebuild above and by its attestation.
+          # Everything else ships verbatim from the repository, and until this
+          # step existed the .qml half was only ever checked against the
+          # bundle.json travelling beside it in the same tree.
+          python3 "$RUNNER_TEMP/published_matches_source.py" . "$RUNNER_TEMP/dist"
 
       - name: Verify provenance attestation
         env:
