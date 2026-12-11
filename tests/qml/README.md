@@ -59,6 +59,15 @@ carrega `PERFO_ROOT/Panel.qml` por URL, sem cópia.
   Cobre também os dois jeitos de não haver GPU, sem sensor e sem device: nos
   dois o campo sai da linha em vez de virar uma coluna de `--` permanente.
   Temperatura de disco não entra: o perfil Dashboard não coleta.
+- `tst_save_result_not_stale.qml` — `lastSavedPath/Id/Duration` sobrevivem
+  entre execuções do helper, então uma gravação que sai com código 0 mas cuja
+  resposta não parseia anunciava a duração da anterior e recarregava a sessão
+  anterior. Zera no `started` do processo, não em quem pede, mesma lição do
+  `tst_helper_answer_reset`. A primeira versão deste caso **passou sob mutação**:
+  ela mandava salvar de verdade, e uma gravação que dá certo sobrescreve os três
+  valores sozinha. Agora o processo é trocado por um `sh -c "echo ..."` que sai
+  com 0 e não parseia, e o caso ainda afirma que o helper chegou a sair com 0,
+  para não poder passar sem exercitar o caminho.
 - `tst_helper_answer_reset.qml` — a resposta de uma execução não pode grudar na
   da seguinte. `refreshRecordings()` é chamado de quatro lugares, então duas
   execuções se sobrepõem na prática; com o buffer zerado por quem pede, o

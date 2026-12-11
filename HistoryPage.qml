@@ -9,6 +9,11 @@ Column {
 
   property var history: []
   property var liveSample: null
+
+  /// Exposto so para teste. Um `id` que nada neste arquivo alcanca de fora nao
+  /// e visivel para quem carrega o componente; alias e o jeito que o projeto ja
+  /// usa (Panel.qml:21).
+  property alias saveRecordingProc: saveRecordingProc
   property color foreground: Color.foreground
   property string fontFamily: Style.font.family
   property string metric: "CPU"
@@ -369,7 +374,13 @@ Column {
       onOverflow: function(label) { historyPage.reportOversizedAnswer(label) }
     }
     onExited: function(exitCode, exitStatus) {
-      if (exitCode !== 0 || listAnswer.overflowed || listAnswer.text.length === 0) {
+      if (exitCode !== 0) {
+        // Sem isto a lista ficava na tela como se estivesse atual.
+        historyPage.sessionNotification = "Could not read the recordings list"
+        sessionNotificationTimer.restart()
+        return
+      }
+      if (listAnswer.overflowed || listAnswer.text.length === 0) {
         return
       }
       try {
@@ -388,6 +399,13 @@ Column {
     property string payloadToSend: ""
     stdinEnabled: true
     onStarted: {
+      // O resultado da execucao anterior nao pode sobreviver a esta. Sem isto,
+      // uma gravacao que sai com codigo 0 mas cuja resposta nao parseia
+      // anunciava a duracao da anterior e recarregava a sessao da anterior.
+      // No `started` e nao em quem pede, porque quem pede se sobrepoe.
+      saveRecordingProc.lastSavedPath = ""
+      saveRecordingProc.lastSavedId = ""
+      saveRecordingProc.lastSavedDuration = ""
       if (payloadToSend.length > 0) {
         saveRecordingProc.write(payloadToSend + "\n")
         payloadToSend = ""
@@ -432,6 +450,10 @@ Column {
       if (exitCode === 0) {
         historyPage.sessionNotification = "Deleted recording"
         historyPage.refreshRecordings()
+      } else {
+        // O helper agora falha de verdade quando o arquivo continua no disco,
+        // e um delete que nao aconteceu nao pode sair da tela em silencio.
+        historyPage.sessionNotification = "Delete failed (code " + exitCode + ")"
       }
       sessionNotificationTimer.restart()
     }

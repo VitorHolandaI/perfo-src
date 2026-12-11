@@ -64,6 +64,7 @@ run_case tst_process_deadline_failed_start.qml "$root" || failures=$((failures +
 run_case tst_helper_answer.qml "$root" || failures=$((failures + 1))
 run_case tst_helper_answer_reset.qml "$root" || failures=$((failures + 1))
 run_case tst_dash_temperatures.qml "$root" || failures=$((failures + 1))
+run_case tst_save_result_not_stale.qml "$root" || failures=$((failures + 1))
 
 if [ "$failures" -ne 0 ]; then
     printf '\n%s caso(s) falharam\n' "$failures" >&2

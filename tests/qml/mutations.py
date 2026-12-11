@@ -89,6 +89,11 @@ MUTATIONS = [
   "    return isFinite(n) ? Math.round(n) : null",
   "    return isFinite(n) ? Math.floor(n) : null",
   "temperatura truncada em vez de arredondada"),
+
+ ("tst_save_result_not_stale.qml", "root", "HistoryPage.qml",
+  '      saveRecordingProc.lastSavedPath = ""\n      saveRecordingProc.lastSavedId = ""\n      saveRecordingProc.lastSavedDuration = ""\n',
+  '',
+  "resultado da gravacao anterior sobrevive para a seguinte"),
 ]
 
 def run(case, tree):
