@@ -156,6 +156,16 @@ escrito conforme a amostra chega:
   normal, em fluxo. Conta as amostras numa passada (o cabecalho leva
   `sample_count` antes do array), depois copia linha a linha.
 - `record discard <token>` joga fora uma gravacao em andamento.
+- `record window <token> <indice> <janela>` devolve uma faixa de amostras do
+  spool no mesmo formato que `record inspect`, para o consumidor no widget nao
+  precisar saber de onde a fatia veio. E o que faz o scrub da gravacao em
+  andamento alcancar o inicio dela sem a gravacao estar em RAM.
+
+Ao lado do spool anda um indice, `.spool-<token>.idx`: um u64 little-endian por
+amostra com o offset onde a linha dela comeca. Sem ele, ler a amostra 30.000
+custaria varrer o arquivo. Uma amostra ilegivel e pulada em vez de derrubar a
+janela, porque o spool esta sendo escrito agora e a ultima linha pode estar
+pela metade.
 
 O spool nasce com ponto no nome (`.spool-<token>.ndjson`), entao nunca aparece
 em `record list`, cujo filtro exige prefixo `rec-`. O token nomeia um arquivo e
@@ -175,3 +185,14 @@ parseando o resultado como `RecordingPayload`.
 
 Com 4x o tamanho (485 MB de spool), o pico do `finish` continua em 3 MB: o
 custo e de uma amostra, nao da gravacao. O limite passa a ser disco.
+
+Medido tambem no caminho real, 40.000 amostras (485 MB): `record append` com
+pico de 3 MB, `record window` no indice 30.000 com pico de 4 MB.
+
+## O que fica em RAM, e por que
+
+A amostra cheia custa 116 KB de RAM como objeto JS, e quase tudo e a lista de
+processos. A mesma amostra reduzida pelo `timeline_sample` (281 bytes em JSON)
+custa **231 bytes** em RAM. Dai o desenho: a serie de numeros que desenha as
+barras fica em RAM (20 MB para 24 h), e as listas de processo ficam no disco,
+chegando por janela conforme o usuario navega.

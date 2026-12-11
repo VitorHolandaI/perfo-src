@@ -11,7 +11,7 @@
 //! ser uma amostra, e o limite passa a ser disco: ~1,4 GB para 24 h.
 
 use std::fs;
-use std::io::{self, BufRead, BufWriter, Write};
+use std::io::{self, BufRead, BufWriter, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -47,6 +47,14 @@ fn spool_path(rec_dir: &Path, token: &str) -> io::Result<PathBuf> {
         ));
     }
     Ok(rec_dir.join(format!(".spool-{token}.ndjson")))
+}
+
+/// Indice de bytes do spool: um u64 little-endian por amostra, o offset onde a
+/// linha dela comeca. Sem ele, ler a amostra 20.000 custaria varrer o arquivo
+/// inteiro, que e exatamente o que este modulo existe para evitar.
+fn index_path(rec_dir: &Path, token: &str) -> io::Result<PathBuf> {
+    let spool = spool_path(rec_dir, token)?;
+    Ok(spool.with_extension("idx"))
 }
 
 /// `read_line` com teto de verdade.
@@ -95,11 +103,18 @@ pub fn append_samples(token: Option<&str>) -> io::Result<()> {
     let (rec_dir, _) = get_config();
     let path = spool_path(&rec_dir, token)?;
 
+    let mut offset = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     let mut file = BufWriter::new(
         fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)?,
+    );
+    let mut index = BufWriter::new(
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(index_path(&rec_dir, token)?)?,
     );
 
     let stdin = io::stdin();
@@ -133,13 +148,18 @@ pub fn append_samples(token: Option<&str>) -> io::Result<()> {
                 format!("sample {} is not a JSON object", written + 1),
             ));
         }
-        serde_json::to_writer(&mut file, &sample).map_err(io::Error::other)?;
+        index.write_all(&offset.to_le_bytes())?;
+        let compact = serde_json::to_vec(&sample).map_err(io::Error::other)?;
+        file.write_all(&compact)?;
         file.write_all(b"\n")?;
+        offset += compact.len() as u64 + 1;
         written += 1;
     }
 
     file.flush()?;
     file.into_inner().map_err(io::Error::other)?.sync_all()?;
+    index.flush()?;
+    index.into_inner().map_err(io::Error::other)?.sync_all()?;
     super::write_stdout_line(&format!("{{\"appended\":{written}}}"))
 }
 
@@ -185,6 +205,7 @@ pub fn finish_recording(
     // O spool so sai depois que a gravacao esta no lugar: uma falha entre as
     // duas deixa o spool para uma nova tentativa, em vez de perder tudo.
     let _ = fs::remove_file(&path);
+    let _ = index_path(&rec_dir, token).map(fs::remove_file);
     prune_recordings(&rec_dir, max_recs);
 
     Ok(RecordingMetadata {
@@ -273,12 +294,73 @@ fn stream_recording(spool: &Path, header: Header<'_>, out: &mut fs::File) -> io:
     writer.flush()
 }
 
+/// Uma janela de amostras do spool, no mesmo formato que `record inspect`
+/// devolve, para o consumidor no widget nao precisar saber de onde veio.
+///
+/// A lista de processos e a parte cara da amostra (medido: 116 KB em RAM
+/// contra 231 bytes da serie de numeros), entao e ela que fica no disco e vem
+/// por janela enquanto o usuario navega.
+pub fn window_from_spool(token: Option<&str>, index: usize, win: usize) -> io::Result<()> {
+    let token =
+        token.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Missing spool token"))?;
+    let (rec_dir, _) = get_config();
+    let spool = spool_path(&rec_dir, token)?;
+    let offsets = read_index(&index_path(&rec_dir, token)?)?;
+
+    let mut slices = Vec::new();
+    if !offsets.is_empty() {
+        let win = win.max(1);
+        let start = index.saturating_sub(win);
+        let end = index.saturating_add(win).min(offsets.len() - 1);
+        let mut file = io::BufReader::new(fs::File::open(&spool)?);
+        for (position, &offset) in offsets.iter().enumerate().take(end + 1).skip(start) {
+            file.seek(io::SeekFrom::Start(offset))?;
+            let mut line = Vec::new();
+            read_capped_line(&mut file, &mut line)?;
+            let Ok(sample) = serde_json::from_slice::<Value>(&line) else {
+                // Uma amostra ilegivel nao pode derrubar a janela inteira: o
+                // spool esta sendo escrito agora, e a ultima linha pode estar
+                // pela metade.
+                continue;
+            };
+            slices.push(serde_json::json!({
+                "index": position,
+                "timestamp": sample.get("timestamp").and_then(|v| v.as_str()).unwrap_or(""),
+                "processes": sample.get("processes").cloned().unwrap_or(Value::Array(Vec::new())),
+            }));
+        }
+    }
+
+    let document = serde_json::json!({
+        "end_index": offsets.len().saturating_sub(1),
+        "sample_count": offsets.len(),
+        "slices": slices,
+    });
+    super::write_stdout_line(&serde_json::to_string(&document).map_err(io::Error::other)?)
+}
+
+fn read_index(path: &Path) -> io::Result<Vec<u64>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        // Nenhuma amostra ainda nao e erro: a gravacao acabou de comecar.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    Ok(bytes
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|chunk| u64::from_le_bytes(*chunk))
+        .collect())
+}
+
 /// Joga fora uma gravacao em andamento.
 pub fn discard_spool(token: Option<&str>) -> io::Result<()> {
     let token =
         token.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Missing spool token"))?;
     let (rec_dir, _) = get_config();
     let path = spool_path(&rec_dir, token)?;
+    let _ = index_path(&rec_dir, token).map(fs::remove_file);
     match fs::remove_file(&path) {
         Ok(()) => super::write_stdout_line("{\"discarded\":true}"),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -297,7 +379,9 @@ pub(super) fn sweep_stale_spools(rec_dir: &Path) {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if !(name.starts_with(".spool-") && name.ends_with(".ndjson")) {
+        let is_spool =
+            name.starts_with(".spool-") && (name.ends_with(".ndjson") || name.ends_with(".idx"));
+        if !is_spool {
             continue;
         }
         let stale = entry
@@ -391,6 +475,41 @@ mod tests {
         let value: Value =
             serde_json::from_str(&fs::read_to_string(&out).expect("read")).expect("valid json");
         assert_eq!(value["samples"].as_array().expect("array").len(), 2);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// O indice e o que torna a janela barata: sem ele, ler a amostra 30.000
+    /// custaria varrer o arquivo inteiro.
+    #[test]
+    fn the_index_points_at_the_start_of_every_sample() {
+        let dir = scratch("index");
+        let spool = spool_path(&dir, "tok").expect("token");
+        let idx = index_path(&dir, "tok").expect("token");
+
+        let lines = ["{\"a\":1}", "{\"a\":22}", "{\"a\":333}"];
+        let mut body = String::new();
+        let mut offsets = Vec::new();
+        for line in lines {
+            offsets.push(body.len() as u64);
+            body.push_str(line);
+            body.push('\n');
+        }
+        fs::write(&spool, &body).expect("write spool");
+        let mut raw = Vec::new();
+        for offset in &offsets {
+            raw.extend_from_slice(&offset.to_le_bytes());
+        }
+        fs::write(&idx, raw).expect("write index");
+
+        assert_eq!(read_index(&idx).expect("read index"), offsets);
+
+        // Um indice que nao existe ainda nao e erro: a gravacao acabou de
+        // comecar e nenhuma amostra chegou.
+        assert_eq!(
+            read_index(&dir.join("nao-existe.idx")).expect("absent index"),
+            Vec::<u64>::new()
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

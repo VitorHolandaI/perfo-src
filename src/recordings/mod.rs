@@ -91,6 +91,17 @@ pub fn dispatch(subcmd: &str, args: &[String]) -> io::Result<()> {
             write_stdout_line(&json_str)
         }
         "discard" => spool::discard_spool(args.first().map(|s| s.as_str())),
+        "window" => {
+            let idx = args
+                .get(1)
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0);
+            let win = args
+                .get(2)
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(15);
+            spool::window_from_spool(args.first().map(|s| s.as_str()), idx, win)
+        }
         "get" => get_recording(args.first().map(|s| s.as_str())),
         "delete" => delete_recording(args.first().map(|s| s.as_str())),
         "timeline" => {
