@@ -4,6 +4,7 @@ mod export;
 mod format;
 mod offsets;
 mod paths;
+mod spool;
 mod store;
 #[cfg(test)]
 mod test_support;
@@ -71,6 +72,25 @@ pub fn dispatch(subcmd: &str, args: &[String]) -> io::Result<()> {
     match subcmd {
         "list" => list_recordings(),
         "save" => save_recording(args.first().map(|s| s.as_str())),
+        // Gravacao despejada em disco enquanto acontece, para a gravacao nao
+        // morar na RAM do shell. Ver src/recordings/spool.rs.
+        "append" => spool::append_samples(args.first().map(|s| s.as_str())),
+        "finish" => {
+            let dur = args
+                .get(1)
+                .and_then(|s| s.parse::<u64>().ok())
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Missing duration in seconds for `record finish`",
+                    )
+                })?;
+            let focus = args.get(2).map(|s| s.as_str()).unwrap_or("ALL");
+            let meta = spool::finish_recording(args.first().map(|s| s.as_str()), dur, focus)?;
+            let json_str = serde_json::to_string(&meta).map_err(io::Error::other)?;
+            write_stdout_line(&json_str)
+        }
+        "discard" => spool::discard_spool(args.first().map(|s| s.as_str())),
         "get" => get_recording(args.first().map(|s| s.as_str())),
         "delete" => delete_recording(args.first().map(|s| s.as_str())),
         "timeline" => {

@@ -47,8 +47,23 @@ fn temp_path(path: &Path) -> io::Result<PathBuf> {
 /// Sem isso o rename pode sobreviver a uma queda de energia e os dados nao, e
 /// o resultado e um arquivo vazio que o portao de frescor (so mtime) aceita.
 pub(crate) fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
+    write_atomic_with(path, |file| {
+        use std::io::Write;
+        file.write_all(bytes.as_ref())
+    })
+}
+
+/// A mesma troca atomica, para conteudo que nao cabe na memoria.
+///
+/// `fill` recebe o arquivo temporario e escreve nele em fluxo. Uma gravacao de
+/// 24 h sao ~1,4 GB: materializar isso numa String para chamar `write_atomic`
+/// e justamente o que este caminho existe para evitar.
+pub(crate) fn write_atomic_with(
+    path: &Path,
+    fill: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<()> {
     let temp = temp_path(path)?;
-    let result = durable_write(&temp, bytes.as_ref()).and_then(|()| fs::rename(&temp, path));
+    let result = durable_write_with(&temp, fill).and_then(|()| fs::rename(&temp, path));
     if result.is_err() {
         // A failed write or rename must not leave a stray sibling behind.
         let _ = fs::remove_file(&temp);
@@ -63,8 +78,10 @@ pub(crate) fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<(
 /// Criado ja com o modo certo, para nao existir uma janela em 0644.
 const PRIVATE_MODE: u32 = 0o600;
 
-fn durable_write(temp: &Path, bytes: &[u8]) -> io::Result<()> {
-    use std::io::Write;
+fn durable_write_with(
+    temp: &Path,
+    fill: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
 
     let mut file = fs::OpenOptions::new()
@@ -72,7 +89,7 @@ fn durable_write(temp: &Path, bytes: &[u8]) -> io::Result<()> {
         .create_new(true)
         .mode(PRIVATE_MODE)
         .open(temp)?;
-    file.write_all(bytes)?;
+    fill(&mut file)?;
     file.sync_all()
 }
 

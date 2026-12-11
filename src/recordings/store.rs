@@ -113,6 +113,7 @@ pub fn prune_recordings(rec_dir: &Path, max_recs: usize) {
     }
 
     sweep_orphan_sidecars(rec_dir);
+    super::spool::sweep_stale_spools(rec_dir);
 }
 
 /// Remove sidecar cuja gravacao nao existe mais.
@@ -282,7 +283,10 @@ pub fn save_session_data(
 /// coisas: dois `perfo` salvando no mesmo segundo escolhiam o mesmo nome e o
 /// segundo rename apagava a gravacao do primeiro em silencio. `create_new`
 /// resolve a disputa no kernel.
-fn unique_recording_path(rec_dir: &Path, base_id: &str) -> io::Result<(PathBuf, String)> {
+pub(super) fn unique_recording_path(
+    rec_dir: &Path,
+    base_id: &str,
+) -> io::Result<(PathBuf, String)> {
     let mut candidate = base_id.to_string();
     let mut suffix = 1u32;
     loop {

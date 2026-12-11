@@ -136,3 +136,42 @@ rather than loudly:
   a linha de comando completa de cada processo, e um token passado como
   argumento nao pode ficar legivel para a maquina inteira.
 - `record get` sai em fluxo, sem copiar a gravacao inteira para a memoria.
+
+## `spool.rs` — a gravacao enquanto ela acontece
+
+O widget guardava a gravacao inteira como array JS dentro do processo do shell
+do Omarchy. Medido: **116 KB de RAM por amostra**, contra ~16 KB da mesma
+amostra em JSON, porque o motor de JS infla ~7x. Um span de 24 h sao 86.400
+amostras, ou **~10 GB dentro do shell**. Quando isso estoura nao morre o
+perfo: morre a sessao grafica.
+
+`spool.rs` troca isso por um arquivo NDJSON append-only, uma amostra por linha,
+escrito conforme a amostra chega:
+
+- `record append <token>` le amostras da stdin, uma por linha, valida cada uma
+  e acrescenta ao spool. Linha com mais de 4 MiB e recusada; o teto e checado
+  enquanto a linha e lida, porque `read_line` ja teria crescido o buffer antes
+  de alguem poder conferir.
+- `record finish <token> <segundos> [foco]` fecha o spool num `rec-*.json`
+  normal, em fluxo. Conta as amostras numa passada (o cabecalho leva
+  `sample_count` antes do array), depois copia linha a linha.
+- `record discard <token>` joga fora uma gravacao em andamento.
+
+O spool nasce com ponto no nome (`.spool-<token>.ndjson`), entao nunca aparece
+em `record list`, cujo filtro exige prefixo `rec-`. O token nomeia um arquivo e
+vem do widget, entao e validado como entrada nao confiavel: 1 a 64 caracteres
+de `[A-Za-z0-9_-]`. Spool de widget que morreu no meio e varrido depois de 6 h
+pelo `prune_recordings`.
+
+O arquivo final e identico ao que `record save` produz, e o teste afirma isso
+parseando o resultado como `RecordingPayload`.
+
+**Medido**, mesmas 10.000 amostras (121 MB) pelos dois caminhos:
+
+| caminho | pico de RSS |
+| --- | --- |
+| `record save` (antigo) | 1.356 MB |
+| `record finish` (spool) | **3 MB** |
+
+Com 4x o tamanho (485 MB de spool), o pico do `finish` continua em 3 MB: o
+custo e de uma amostra, nao da gravacao. O limite passa a ser disco.
