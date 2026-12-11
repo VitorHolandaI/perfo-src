@@ -53,13 +53,13 @@ pub struct RecordingPayload {
     pub samples: Value,
 }
 
-// qual:allow(test_quality, untested) reason: "subcommand router; every branch it calls is tested on its own"
 /// Escreve uma linha em stdout sem panicar quando o consumidor fecha o pipe.
 ///
 /// `perfo record inspect ... | head` fechava a saida no meio da resposta e o
 /// `println!` entrava em panico com EPIPE: exit 101 e backtrace na saida de um
 /// comando que so deveria terminar. O `stream` ja fazia a escrita explicita por
 /// esse motivo; as respostas de `record` passaram a usar o mesmo caminho.
+// qual:allow(test_quality, untested) reason: "o EPIPE dela e exercitado por tests/record_stdout_pipe.rs, que dirige o binario real; o call-graph nao atravessa essa fronteira"
 pub(super) fn write_stdout_line(text: &str) -> std::io::Result<()> {
     use std::io::Write;
     let mut out = std::io::stdout().lock();
@@ -68,6 +68,7 @@ pub(super) fn write_stdout_line(text: &str) -> std::io::Result<()> {
     out.flush()
 }
 
+// qual:allow(test_quality, untested) reason: "subcommand router; every branch it calls is tested on its own"
 pub fn dispatch(subcmd: &str, args: &[String]) -> io::Result<()> {
     match subcmd {
         "list" => list_recordings(),

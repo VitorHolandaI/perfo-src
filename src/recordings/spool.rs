@@ -97,11 +97,22 @@ fn read_capped_line(reader: &mut impl BufRead, out: &mut Vec<u8>) -> io::Result<
 ///
 /// Cada linha e parseada antes de ser gravada: lixo no spool viraria um
 /// `rec-*.json` invalido que so apareceria na hora de reproduzir.
+// qual:allow(test_quality, untested) reason: "resolve a config e a stdin reais; o append e exercitado em append_samples_in"
 pub fn append_samples(token: Option<&str>) -> io::Result<()> {
-    let token =
-        token.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Missing spool token"))?;
+    let token = require_token(token)?;
     let (rec_dir, _) = get_config();
-    let path = spool_path(&rec_dir, token)?;
+    let written = append_samples_in(&rec_dir, token, &mut io::stdin().lock())?;
+    super::write_stdout_line(&format!("{{\"appended\":{written}}}"))
+}
+
+/// O mesmo append com o diretorio e o leitor injetados, que e o que os testes
+/// exercitam: `append_samples` so resolve a configuracao e a stdin reais.
+pub(super) fn append_samples_in(
+    rec_dir: &Path,
+    token: &str,
+    reader: &mut impl BufRead,
+) -> io::Result<usize> {
+    let path = spool_path(rec_dir, token)?;
 
     let mut offset = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     let mut file = BufWriter::new(
@@ -114,16 +125,14 @@ pub fn append_samples(token: Option<&str>) -> io::Result<()> {
         fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(index_path(&rec_dir, token)?)?,
+            .open(index_path(rec_dir, token)?)?,
     );
 
-    let stdin = io::stdin();
-    let mut reader = stdin.lock();
     let mut written = 0usize;
     let mut line = Vec::new();
     loop {
         line.clear();
-        if read_capped_line(&mut reader, &mut line)? == 0 {
+        if read_capped_line(reader, &mut line)? == 0 {
             break;
         }
         let line = std::str::from_utf8(&line).map_err(|e| {
@@ -160,19 +169,29 @@ pub fn append_samples(token: Option<&str>) -> io::Result<()> {
     file.into_inner().map_err(io::Error::other)?.sync_all()?;
     index.flush()?;
     index.into_inner().map_err(io::Error::other)?.sync_all()?;
-    super::write_stdout_line(&format!("{{\"appended\":{written}}}"))
+    Ok(written)
 }
 
 /// Fecha o spool num `rec-*.json` normal, em fluxo.
+// qual:allow(test_quality, untested) reason: "resolve a config real; o fecho e exercitado em finish_recording_in"
 pub fn finish_recording(
     token: Option<&str>,
     dur_secs: u64,
     metric_focus: &str,
 ) -> io::Result<RecordingMetadata> {
-    let token =
-        token.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Missing spool token"))?;
+    let token = require_token(token)?;
     let (rec_dir, max_recs) = get_config();
-    let path = spool_path(&rec_dir, token)?;
+    finish_recording_in(&rec_dir, max_recs, token, dur_secs, metric_focus)
+}
+
+pub(super) fn finish_recording_in(
+    rec_dir: &Path,
+    max_recs: usize,
+    token: &str,
+    dur_secs: u64,
+    metric_focus: &str,
+) -> io::Result<RecordingMetadata> {
+    let path = spool_path(rec_dir, token)?;
 
     // O cabecalho carrega sample_count antes das amostras, entao a contagem
     // tem que vir antes de escrever. Contar linhas e uma passada barata sobre
@@ -186,7 +205,7 @@ pub fn finish_recording(
     }
 
     let (date_str, time_str, base_id) = local_datetime_strings();
-    let (filepath, id_str) = unique_recording_path(&rec_dir, &base_id)?;
+    let (filepath, id_str) = unique_recording_path(rec_dir, &base_id)?;
     let filename = format!("{id_str}.json");
     let duration_label = format_duration(dur_secs);
 
@@ -205,8 +224,8 @@ pub fn finish_recording(
     // O spool so sai depois que a gravacao esta no lugar: uma falha entre as
     // duas deixa o spool para uma nova tentativa, em vez de perder tudo.
     let _ = fs::remove_file(&path);
-    let _ = index_path(&rec_dir, token).map(fs::remove_file);
-    prune_recordings(&rec_dir, max_recs);
+    let _ = index_path(rec_dir, token).map(fs::remove_file);
+    prune_recordings(rec_dir, max_recs);
 
     Ok(RecordingMetadata {
         id: id_str,
@@ -300,12 +319,22 @@ fn stream_recording(spool: &Path, header: Header<'_>, out: &mut fs::File) -> io:
 /// A lista de processos e a parte cara da amostra (medido: 116 KB em RAM
 /// contra 231 bytes da serie de numeros), entao e ela que fica no disco e vem
 /// por janela enquanto o usuario navega.
+// qual:allow(test_quality, untested) reason: "resolve a config e imprime; a janela e exercitada em window_from_spool_in"
 pub fn window_from_spool(token: Option<&str>, index: usize, win: usize) -> io::Result<()> {
-    let token =
-        token.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Missing spool token"))?;
+    let token = require_token(token)?;
     let (rec_dir, _) = get_config();
-    let spool = spool_path(&rec_dir, token)?;
-    let offsets = read_index(&index_path(&rec_dir, token)?)?;
+    let document = window_from_spool_in(&rec_dir, token, index, win)?;
+    super::write_stdout_line(&serde_json::to_string(&document).map_err(io::Error::other)?)
+}
+
+pub(super) fn window_from_spool_in(
+    rec_dir: &Path,
+    token: &str,
+    index: usize,
+    win: usize,
+) -> io::Result<Value> {
+    let spool = spool_path(rec_dir, token)?;
+    let offsets = read_index(&index_path(rec_dir, token)?)?;
 
     let mut slices = Vec::new();
     if !offsets.is_empty() {
@@ -331,12 +360,11 @@ pub fn window_from_spool(token: Option<&str>, index: usize, win: usize) -> io::R
         }
     }
 
-    let document = serde_json::json!({
+    Ok(serde_json::json!({
         "end_index": offsets.len().saturating_sub(1),
         "sample_count": offsets.len(),
         "slices": slices,
-    });
-    super::write_stdout_line(&serde_json::to_string(&document).map_err(io::Error::other)?)
+    }))
 }
 
 fn read_index(path: &Path) -> io::Result<Vec<u64>> {
@@ -355,19 +383,26 @@ fn read_index(path: &Path) -> io::Result<Vec<u64>> {
 }
 
 /// Joga fora uma gravacao em andamento.
+// qual:allow(test_quality, untested) reason: "resolve a config e imprime; o descarte e exercitado em discard_spool_in"
 pub fn discard_spool(token: Option<&str>) -> io::Result<()> {
-    let token =
-        token.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Missing spool token"))?;
+    let token = require_token(token)?;
     let (rec_dir, _) = get_config();
-    let path = spool_path(&rec_dir, token)?;
-    let _ = index_path(&rec_dir, token).map(fs::remove_file);
+    let discarded = discard_spool_in(&rec_dir, token)?;
+    super::write_stdout_line(&format!("{{\"discarded\":{discarded}}}"))
+}
+
+pub(super) fn discard_spool_in(rec_dir: &Path, token: &str) -> io::Result<bool> {
+    let path = spool_path(rec_dir, token)?;
+    let _ = index_path(rec_dir, token).map(fs::remove_file);
     match fs::remove_file(&path) {
-        Ok(()) => super::write_stdout_line("{\"discarded\":true}"),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            super::write_stdout_line("{\"discarded\":false}")
-        }
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
     }
+}
+
+fn require_token(token: Option<&str>) -> io::Result<&str> {
+    token.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Missing spool token"))
 }
 
 /// Apaga spool que ninguem vai fechar, do widget que morreu no meio.
@@ -514,6 +549,207 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// A gravacao inteira pelo caminho que o widget usa: append em lotes,
+    /// depois finish. E o unico teste que prova que as duas metades casam.
+    #[test]
+    fn append_then_finish_produces_a_normal_recording() {
+        let dir = scratch("roundtrip");
+
+        let lote1 = b"{\"timestamp\":\"t0\",\"cpu\":1,\"processes\":[{\"name\":\"a\"}]}\n                      {\"timestamp\":\"t1\",\"cpu\":2,\"processes\":[]}\n"
+            .to_vec();
+        let escritas = append_samples_in(&dir, "tok", &mut &lote1[..]).expect("primeiro lote");
+        assert_eq!(escritas, 2, "o append devolveu a contagem errada");
+
+        // Segundo lote: o append e append de verdade, nao sobrescreve.
+        let lote2 = b"{\"timestamp\":\"t2\",\"cpu\":3}\n".to_vec();
+        append_samples_in(&dir, "tok", &mut &lote2[..]).expect("segundo lote");
+
+        let meta = finish_recording_in(&dir, 10, "tok", 3, "ALL").expect("fecha a gravacao");
+        assert_eq!(
+            meta.sample_count, 3,
+            "o fecho perdeu amostra entre os lotes"
+        );
+
+        let raw = fs::read_to_string(dir.join(&meta.filename)).expect("le a gravacao");
+        let payload: crate::recordings::RecordingPayload =
+            serde_json::from_str(&raw).expect("a gravacao parseia como payload normal");
+        let samples = payload.samples.as_array().expect("samples e array");
+        assert_eq!(samples.len(), 3);
+        assert_eq!(samples[0]["timestamp"], "t0");
+        assert_eq!(
+            samples[2]["timestamp"], "t2",
+            "a ordem dos lotes nao se manteve"
+        );
+
+        // O spool e o indice nao podem ficar para tras ocupando disco.
+        assert!(
+            !spool_path(&dir, "tok").expect("token").exists(),
+            "o spool sobreviveu ao fecho"
+        );
+        assert!(
+            !index_path(&dir, "tok").expect("token").exists(),
+            "o indice sobreviveu ao fecho"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Lixo na stdin tem que parar no append, e nao virar um rec-*.json
+    /// invalido que so aparece quebrado na hora de reproduzir.
+    #[test]
+    fn append_refuses_a_sample_that_is_not_a_json_object() {
+        let dir = scratch("garbage");
+
+        let erro = append_samples_in(&dir, "tok", &mut &b"isto-nao-e-json\n"[..])
+            .expect_err("lixo deveria ser recusado");
+        assert_eq!(erro.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            erro.to_string().contains("sample 1"),
+            "a mensagem nao diz qual amostra falhou: {erro}"
+        );
+
+        // Um array nao e uma amostra, mesmo sendo JSON valido.
+        let erro = append_samples_in(&dir, "tok", &mut &b"[1,2,3]\n"[..])
+            .expect_err("array deveria ser recusado");
+        assert!(erro.to_string().contains("not a JSON object"), "{erro}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// O teto por linha e o que impede uma unica linha sem fim de comer a RAM
+    /// que este modulo existe para poupar. `BufRead::read_line` ja teria
+    /// crescido o buffer antes de dar para conferir, por isso o teto e checado
+    /// enquanto a linha e lida.
+    #[test]
+    fn a_single_endless_line_is_refused_instead_of_eating_memory() {
+        let mut gigante = vec![b'x'; (MAX_SAMPLE_BYTES + 10) as usize];
+        gigante.push(b'\n');
+        let mut out = Vec::new();
+        let erro = read_capped_line(&mut &gigante[..], &mut out)
+            .expect_err("uma linha acima do teto deveria ser recusada");
+        assert_eq!(erro.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            (out.len() as u64) < MAX_SAMPLE_BYTES + gigante.len() as u64,
+            "o buffer cresceu sem limite antes da recusa"
+        );
+
+        // Uma linha normal passa inteira, com o \n, e a seguinte continua
+        // legivel: o leitor nao pode comer o que nao e dele.
+        let mut out = Vec::new();
+        let mut entrada = &b"{\"a\":1}\n{\"a\":2}\n"[..];
+        assert_eq!(
+            read_capped_line(&mut entrada, &mut out).expect("primeira linha"),
+            8
+        );
+        assert_eq!(out, b"{\"a\":1}\n");
+        out.clear();
+        read_capped_line(&mut entrada, &mut out).expect("segunda linha");
+        assert_eq!(out, b"{\"a\":2}\n");
+
+        // Fim de arquivo e 0, nao erro.
+        out.clear();
+        assert_eq!(read_capped_line(&mut entrada, &mut out).expect("eof"), 0);
+
+        let _ = out;
+    }
+
+    /// A janela e o que o scrub le enquanto a gravacao acontece.
+    #[test]
+    fn the_window_clamps_to_the_samples_that_exist() {
+        let dir = scratch("window");
+        let mut entrada = Vec::new();
+        for i in 0..10 {
+            entrada.extend_from_slice(
+                format!("{{\"timestamp\":\"t{i}\",\"processes\":[{{\"name\":\"p{i}\"}}]}}\n")
+                    .as_bytes(),
+            );
+        }
+        append_samples_in(&dir, "tok", &mut &entrada[..]).expect("enche o spool");
+
+        let doc = window_from_spool_in(&dir, "tok", 5, 2).expect("janela no meio");
+        assert_eq!(doc["sample_count"], 10);
+        let slices = doc["slices"].as_array().expect("slices e array");
+        assert_eq!(slices.len(), 5, "janela de 2 em volta de 5 sao 5 fatias");
+        assert_eq!(slices[0]["index"], 3);
+        assert_eq!(slices[4]["index"], 7);
+        assert_eq!(slices[0]["processes"][0]["name"], "p3");
+
+        // Nas pontas a janela encurta em vez de estourar.
+        let inicio = window_from_spool_in(&dir, "tok", 0, 3).expect("janela no inicio");
+        assert_eq!(inicio["slices"][0]["index"], 0);
+        let fim = window_from_spool_in(&dir, "tok", 9, 3).expect("janela no fim");
+        let ultimas = fim["slices"].as_array().expect("array");
+        assert_eq!(ultimas[ultimas.len() - 1]["index"], 9);
+
+        // Indice muito acima do que existe nao pode panicar nem inventar fatia.
+        let longe = window_from_spool_in(&dir, "tok", 9999, 2).expect("indice fora da faixa");
+        assert_eq!(longe["sample_count"], 10);
+
+        // Gravacao que acabou de comecar: sem indice ainda, janela vazia e nao
+        // erro.
+        let vazia = window_from_spool_in(&dir, "ainda-nada", 0, 5).expect("spool inexistente");
+        assert_eq!(vazia["sample_count"], 0);
+        assert_eq!(vazia["slices"].as_array().expect("array").len(), 0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discard_removes_the_spool_and_says_whether_there_was_one() {
+        let dir = scratch("discard");
+        append_samples_in(&dir, "tok", &mut &b"{\"a\":1}\n"[..]).expect("cria o spool");
+        assert!(spool_path(&dir, "tok").expect("token").exists());
+
+        assert!(
+            discard_spool_in(&dir, "tok").expect("joga fora"),
+            "discard deveria dizer que havia spool"
+        );
+        assert!(!spool_path(&dir, "tok").expect("token").exists());
+        assert!(!index_path(&dir, "tok").expect("token").exists());
+
+        // Jogar fora o que nao existe nao e erro: o widget pode pedir isso
+        // depois de uma gravacao que nunca escreveu amostra.
+        assert!(
+            !discard_spool_in(&dir, "tok").expect("segundo discard"),
+            "discard deveria dizer que nao havia nada"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Spool de widget que morreu no meio nao pode ficar para sempre, e spool
+    /// de gravacao viva nao pode ser varrido debaixo dela.
+    #[test]
+    fn the_sweep_takes_abandoned_spools_and_spares_fresh_ones() {
+        let dir = scratch("sweep");
+        append_samples_in(&dir, "velho", &mut &b"{\"a\":1}\n"[..]).expect("spool velho");
+        append_samples_in(&dir, "novo", &mut &b"{\"a\":1}\n"[..]).expect("spool novo");
+
+        let velho = spool_path(&dir, "velho").expect("token");
+        let antigo =
+            std::time::SystemTime::now() - STALE_SPOOL_AGE - std::time::Duration::from_secs(60);
+        let antigo = fs::FileTimes::new().set_modified(antigo);
+        fs::File::options()
+            .write(true)
+            .open(&velho)
+            .expect("abre o spool velho")
+            .set_times(antigo)
+            .expect("envelhece o spool");
+
+        sweep_stale_spools(&dir);
+
+        assert!(
+            !velho.exists(),
+            "o spool abandonado deveria ter sido varrido"
+        );
+        assert!(
+            spool_path(&dir, "novo").expect("token").exists(),
+            "o sweep levou o spool de uma gravacao viva"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// O token nomeia um arquivo, entao ele vem do widget e e entrada nao
     /// confiavel como qualquer outra.
     #[test]
@@ -534,6 +770,11 @@ mod tests {
                 "{bad:?} must be refused as a spool token"
             );
         }
+        // Token ausente tem que ser erro com nome, nao unwrap num None.
+        let erro = require_token(None).expect_err("sem token deveria falhar");
+        assert_eq!(erro.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(require_token(Some("tok")).expect("com token"), "tok");
+
         let ok = spool_path(&dir, "session-1_A").expect("a plain token");
         assert_eq!(ok.file_name().expect("name"), ".spool-session-1_A.ndjson");
         // Ponto na frente: `record list` exige prefixo `rec-`, entao um spool

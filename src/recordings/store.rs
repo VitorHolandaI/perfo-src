@@ -358,8 +358,6 @@ fn save_session_data_in(
     })
 }
 
-// qual:allow(test_quality, untested) reason: "reads stdin and prints the result of save_session_data; the write path has no unit test yet"
-
 /// Separa `samples` do payload, movendo em vez de clonar.
 ///
 /// Recusa lista vazia: `record save` aceitava `{}` e gravava uma sessao de zero
@@ -388,9 +386,15 @@ fn take_samples(payload: &mut Value) -> io::Result<Value> {
 /// Um erro com o tamanho e o limite e muito melhor que um kill sem mensagem.
 const MAX_SAVE_PAYLOAD_BYTES: u64 = 256 * 1024 * 1024;
 
+// qual:allow(test_quality, untested) reason: "so resolve a stdin real; o teto e a leitura sao exercitados em read_payload_capped"
 fn read_payload_from_stdin() -> io::Result<String> {
+    read_payload_capped(&mut io::stdin().lock())
+}
+
+/// O leitor injetado, que e o que os testes exercitam.
+fn read_payload_capped(reader: &mut impl io::BufRead) -> io::Result<String> {
     let mut buf = String::new();
-    let n = io::stdin().read_line(&mut buf)?;
+    let n = reader.read_line(&mut buf)?;
     if n == 0 {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
@@ -406,7 +410,7 @@ fn read_payload_from_stdin() -> io::Result<String> {
     // O resto so vem quando a primeira linha nao fechou o objeto. Ler um byte
     // alem do teto e como se descobre que o teto foi passado.
     let budget = MAX_SAVE_PAYLOAD_BYTES.saturating_sub(buf.len() as u64);
-    let read = io::stdin().take(budget + 1).read_to_string(&mut buf)?;
+    let read = reader.take(budget + 1).read_to_string(&mut buf)?;
     if read as u64 > budget {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -419,6 +423,7 @@ fn read_payload_from_stdin() -> io::Result<String> {
     Ok(buf)
 }
 
+// qual:allow(test_quality, untested) reason: "resolve o argumento e imprime o resultado de save_session_data_in, que e testado"
 pub fn save_recording(arg: Option<&str>) -> io::Result<()> {
     let raw = match arg {
         Some(path_str) => {
@@ -606,17 +611,46 @@ mod tests {
     /// Um payload sem teto virava OOM silencioso: o span de 1440 minutos que o
     /// widget oferece chega a ~1,3 GB de JSON, lido para String e depois para
     /// Value. Erro com numero e muito melhor que kill sem mensagem.
+    /// O teto so protege se ele de fato recusar. Antes de existir, `record
+    /// save` lia o payload inteiro para String e depois para Value, e o span
+    /// de 1440 min matava o processo pelo OOM sem mensagem nenhuma.
+    ///
+    /// Que o teto fique ABAIXO do maior span que o widget oferece e o que o
+    /// torna util: a 1440 min, pelo tamanho por amostra que o repo mede
+    /// (2 h ~ 108 MB, src/recordings/README.md), o payload passa de 1 GB,
+    /// varias vezes os 256 MiB daqui. Desde o spool este caminho e o antigo:
+    /// gravacao nova nem passa pelo `save`.
     #[test]
-    fn the_save_payload_cap_is_smaller_than_the_span_the_widget_offers() {
-        // 1440 min a 1 amostra/s, pelo tamanho por amostra que o repo mede
-        // (2 h ~ 108 MB em src/recordings/README.md).
-        let bytes_per_sample = 108 * 1024 * 1024 / (2 * 3600);
-        let longest_span_bytes = 1440 * 60 * bytes_per_sample as u64;
+    fn the_payload_reader_refuses_more_than_the_cap_and_names_the_limit() {
+        // Uma primeira linha que nao fecha o objeto forca o caminho do teto.
+        let mut entrada = Vec::from("{\"samples\": [\n");
+        entrada.resize(MAX_SAVE_PAYLOAD_BYTES as usize + 64, b'x');
+        let erro = read_payload_capped(&mut &entrada[..])
+            .expect_err("payload acima do teto deveria ser recusado");
+        assert_eq!(erro.kind(), io::ErrorKind::InvalidData);
         assert!(
-            longest_span_bytes > MAX_SAVE_PAYLOAD_BYTES,
-            "se o span maximo coubesse no teto, este teto nao estaria protegendo nada"
+            erro.to_string()
+                .contains(&MAX_SAVE_PAYLOAD_BYTES.to_string()),
+            "a mensagem nao diz qual e o limite: {erro}"
         );
-        assert_eq!(MAX_SAVE_PAYLOAD_BYTES, 256 * 1024 * 1024);
+
+        // Um objeto que fecha na primeira linha volta sem ler mais nada: e o
+        // caminho que o widget usa.
+        let uma_linha = b"{\"samples\":[{\"cpu\":1}]}\n";
+        let lido = read_payload_capped(&mut &uma_linha[..]).expect("uma linha");
+        assert_eq!(lido.trim(), "{\"samples\":[{\"cpu\":1}]}");
+
+        // Stdin vazia e erro com nome, nao uma gravacao de zero amostra.
+        let erro = read_payload_capped(&mut &b""[..]).expect_err("stdin vazia");
+        assert_eq!(erro.kind(), io::ErrorKind::UnexpectedEof);
+
+        // Varias linhas abaixo do teto passam inteiras.
+        let varias = b"{\n\"samples\":[{\"cpu\":1}]\n}\n";
+        let lido = read_payload_capped(&mut &varias[..]).expect("varias linhas");
+        assert!(
+            lido.contains("cpu"),
+            "o resto do payload nao foi lido: {lido:?}"
+        );
     }
 
     /// A gravacao desempatada no mesmo segundo e a MAIS NOVA. Ordenar por nome

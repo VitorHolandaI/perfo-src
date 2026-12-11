@@ -35,8 +35,6 @@ fn announce(program: &str, basename: &str) -> bool {
     wait_bounded(&mut child, NOTIFY_BUDGET).is_some_and(|status| status.success())
 }
 
-// qual:allow(test_quality, untested) reason: "consumes the process's real stdin; the payload shape is covered by the store tests"
-
 /// The report lands in the home directory, so a name that walks out of it is a
 /// bug and not a feature: `perfo export ../escape` wrote one level up. Same
 /// rule as `sanitize_recording_id`, because the argument comes from the CLI.
@@ -51,6 +49,7 @@ fn sanitize_export_basename(basename: &str) -> io::Result<&str> {
     Ok(name)
 }
 
+// qual:allow(test_quality, untested) reason: "consumes the process's real stdin; the payload shape is covered by the store tests"
 pub fn export_from_stdin(basename: &str) -> io::Result<(String, String)> {
     let basename = sanitize_export_basename(basename)?;
     let mut buf = String::new();

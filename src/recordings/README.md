@@ -196,3 +196,21 @@ processos. A mesma amostra reduzida pelo `timeline_sample` (281 bytes em JSON)
 custa **231 bytes** em RAM. Dai o desenho: a serie de numeros que desenha as
 barras fica em RAM (20 MB para 24 h), e as listas de processo ficam no disco,
 chegando por janela conforme o usuario navega.
+
+## Como o spool e testado
+
+As funcoes publicas (`append_samples`, `finish_recording`, `window_from_spool`,
+`discard_spool`) so resolvem a configuracao e a stdin reais e delegam para
+variantes `_in` que recebem o diretorio e o leitor por parametro. E a mesma
+convencao de `save_session_data_in`, e e o que torna o caminho testavel sem
+mexer em variavel de ambiente dentro de teste que roda em paralelo.
+
+Os sete testes cobrem: o ida e volta append-em-lotes mais finish (que e o
+caminho que o widget usa), amostra que nao e objeto JSON, a linha unica acima
+do teto de 4 MiB, a janela nas pontas e fora da faixa, spool que ainda nao
+existe, descarte presente e ausente, e o sweep levando o spool abandonado sem
+levar o da gravacao viva.
+
+Cada um foi provado por mutacao: sete mutacoes no codigo de producao, cada uma
+pega pelo teste que afirma aquele comportamento. Passar nao prova nada; pegar a
+mutacao prova.
