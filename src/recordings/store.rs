@@ -111,6 +111,36 @@ pub fn prune_recordings(rec_dir: &Path, max_recs: usize) {
             }
         }
     }
+
+    sweep_orphan_sidecars(rec_dir);
+}
+
+/// Remove sidecar cuja gravacao nao existe mais.
+///
+/// A poda acima so apaga os sidecars das gravacoes que ela encontrou. Um
+/// sidecar escrito depois que a gravacao foi apagada, ou podado enquanto o
+/// `record timeline` ainda estava escrevendo, nao tinha ninguem para limpa-lo
+/// e ficava ocupando o tamanho da gravacao para sempre.
+fn sweep_orphan_sidecars(rec_dir: &Path) {
+    let Ok(entries) = fs::read_dir(rec_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let Some(base) = name
+            .strip_suffix(".timeline.json")
+            .or_else(|| name.strip_suffix(".offsets.bin"))
+        else {
+            continue;
+        };
+        if !base.starts_with("rec-") {
+            continue;
+        }
+        if !rec_dir.join(format!("{base}.json")).exists() {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// Cabecalho da gravacao sem as amostras, lido dos primeiros 4 KiB.
@@ -346,6 +376,45 @@ fn take_samples(payload: &mut Value) -> io::Result<Value> {
     Ok(samples)
 }
 
+/// Teto da gravacao que `record save` aceita de uma vez.
+///
+/// O payload e lido inteiro para uma String e depois vira `serde_json::Value`,
+/// que custa varias vezes o tamanho do JSON. Sem teto, o span de 1440 minutos
+/// que o widget oferece chega a ~1,3 GB de JSON e mata o processo pelo OOM.
+/// Um erro com o tamanho e o limite e muito melhor que um kill sem mensagem.
+const MAX_SAVE_PAYLOAD_BYTES: u64 = 256 * 1024 * 1024;
+
+fn read_payload_from_stdin() -> io::Result<String> {
+    let mut buf = String::new();
+    let n = io::stdin().read_line(&mut buf)?;
+    if n == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "Empty input on stdin",
+        ));
+    }
+
+    let trimmed = buf.trim();
+    if trimmed.starts_with('{') && trimmed.ends_with('}') {
+        return Ok(buf);
+    }
+
+    // O resto so vem quando a primeira linha nao fechou o objeto. Ler um byte
+    // alem do teto e como se descobre que o teto foi passado.
+    let budget = MAX_SAVE_PAYLOAD_BYTES.saturating_sub(buf.len() as u64);
+    let read = io::stdin().take(budget + 1).read_to_string(&mut buf)?;
+    if read as u64 > budget {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "recording payload is larger than {MAX_SAVE_PAYLOAD_BYTES} bytes; \
+                 record a shorter span or raise the limit"
+            ),
+        ));
+    }
+    Ok(buf)
+}
+
 pub fn save_recording(arg: Option<&str>) -> io::Result<()> {
     let raw = match arg {
         Some(path_str) => {
@@ -360,23 +429,7 @@ pub fn save_recording(arg: Option<&str>) -> io::Result<()> {
                 path_str.to_string()
             }
         }
-        None => {
-            let mut buf = String::new();
-            let n = io::stdin().read_line(&mut buf)?;
-            if n == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "Empty input on stdin",
-                ));
-            }
-            let trimmed = buf.trim();
-            if trimmed.starts_with('{') && trimmed.ends_with('}') {
-                buf
-            } else {
-                let _ = io::stdin().read_to_string(&mut buf);
-                buf
-            }
-        }
+        None => read_payload_from_stdin()?,
     };
 
     let mut payload: Value = serde_json::from_str(&raw)
@@ -429,8 +482,14 @@ pub fn get_recording(target: Option<&str>) -> io::Result<()> {
         ));
     }
 
-    let content = fs::read_to_string(&path)?;
-    super::write_stdout_line(content.trim())
+    // Streamed: a gravacao ja esta no disco e so precisa sair pela stdout, e
+    // uma copia inteira dela na memoria nao compra nada aqui.
+    use std::io::Write;
+    let mut file = io::BufReader::new(fs::File::open(&path)?);
+    let mut out = io::stdout().lock();
+    io::copy(&mut file, &mut out)?;
+    out.write_all(b"\n")?;
+    out.flush()
 }
 
 pub fn load_recording_payload(target: &str) -> io::Result<RecordingPayload> {
@@ -513,6 +572,48 @@ pub fn delete_recording(target: Option<&str>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Um sidecar sem a gravacao dele e so espaco ocupado: ninguem o lia e
+    /// ninguem o apagava.
+    #[test]
+    fn a_sidecar_without_its_recording_is_swept() {
+        let dir = std::env::temp_dir().join("perfo-orphan-sidecars");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create scratch dir");
+
+        fs::write(dir.join("rec-20261209-120000.json"), "{}").expect("seed recording");
+        fs::write(dir.join("rec-20261209-120000.timeline.json"), "[]").expect("seed sidecar");
+        // Orfaos: a gravacao deles nao existe.
+        fs::write(dir.join("rec-20260101-000000.timeline.json"), "[]").expect("seed orphan");
+        fs::write(dir.join("rec-20260101-000000.offsets.bin"), [0u8; 8]).expect("seed orphan");
+        // Nao e sidecar de gravacao: nao pode ser tocado.
+        fs::write(dir.join("notas.timeline.json"), "x").expect("seed stranger");
+
+        prune_recordings(&dir, 10);
+
+        assert!(dir.join("rec-20261209-120000.timeline.json").exists());
+        assert!(!dir.join("rec-20260101-000000.timeline.json").exists());
+        assert!(!dir.join("rec-20260101-000000.offsets.bin").exists());
+        assert!(dir.join("notas.timeline.json").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Um payload sem teto virava OOM silencioso: o span de 1440 minutos que o
+    /// widget oferece chega a ~1,3 GB de JSON, lido para String e depois para
+    /// Value. Erro com numero e muito melhor que kill sem mensagem.
+    #[test]
+    fn the_save_payload_cap_is_smaller_than_the_span_the_widget_offers() {
+        // 1440 min a 1 amostra/s, pelo tamanho por amostra que o repo mede
+        // (2 h ~ 108 MB em src/recordings/README.md).
+        let bytes_per_sample = 108 * 1024 * 1024 / (2 * 3600);
+        let longest_span_bytes = 1440 * 60 * bytes_per_sample as u64;
+        assert!(
+            longest_span_bytes > MAX_SAVE_PAYLOAD_BYTES,
+            "se o span maximo coubesse no teto, este teto nao estaria protegendo nada"
+        );
+        assert_eq!(MAX_SAVE_PAYLOAD_BYTES, 256 * 1024 * 1024);
+    }
 
     /// A gravacao desempatada no mesmo segundo e a MAIS NOVA. Ordenar por nome
     /// cru a tratava como a mais velha, entao a rotacao apagava exatamente a

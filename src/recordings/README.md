@@ -123,3 +123,16 @@ rather than loudly:
    `timelineSchema` in `HistoryPage.qml`.
 7. `sampleFromSnapshot` in `Panel.qml`, so widget-made recordings carry it too.
    The two producers disagree on shape already; do not widen the gap.
+
+## Limites e permissoes
+
+- `record save` aceita no maximo 256 MiB de payload de uma vez
+  (`MAX_SAVE_PAYLOAD_BYTES`). O payload e lido inteiro para uma `String` e
+  depois vira `serde_json::Value`, que custa varias vezes o tamanho do JSON;
+  sem teto, o span de 1440 minutos que o widget oferece chega a ~1,3 GB e mata
+  o processo pelo OOM. **O teto fica abaixo do span maximo oferecido**: uma
+  gravacao de mais de ~4 h falha com mensagem em vez de morrer calada.
+- Gravacoes, sidecars e relatorios sao escritos com modo `0600`. Eles carregam
+  a linha de comando completa de cada processo, e um token passado como
+  argumento nao pode ficar legivel para a maquina inteira.
+- `record get` sai em fluxo, sem copiar a gravacao inteira para a memoria.

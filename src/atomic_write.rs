@@ -57,9 +57,21 @@ pub(crate) fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<(
     sync_parent_dir(path)
 }
 
+/// Modo 0600 porque o que passa por aqui sao gravacoes e relatorios, e eles
+/// carregam a linha de comando completa de cada processo. Um token passado como
+/// argumento acabava num arquivo legivel por qualquer conta da maquina.
+/// Criado ja com o modo certo, para nao existir uma janela em 0644.
+const PRIVATE_MODE: u32 = 0o600;
+
 fn durable_write(temp: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
-    let mut file = fs::File::create(temp)?;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(PRIVATE_MODE)
+        .open(temp)?;
     file.write_all(bytes)?;
     file.sync_all()
 }
@@ -105,6 +117,23 @@ mod tests {
             "new content"
         );
         assert!(leftovers(&dir).is_empty(), "a temp file was left behind");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Gravacoes e relatorios carregam a linha de comando de cada processo, e
+    /// um token passado como argumento nao pode ficar legivel para a maquina
+    /// inteira.
+    #[test]
+    fn what_is_written_is_private_to_the_user() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = scratch("mode");
+        let target = dir.join("rec.json");
+        write_atomic(&target, "secret").expect("write");
+
+        let mode = fs::metadata(&target).expect("stat").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "mode was {:04o}", mode & 0o777);
+
         let _ = fs::remove_dir_all(&dir);
     }
 

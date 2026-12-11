@@ -124,7 +124,10 @@ jobs:
             --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml" \
             --format json > attestation.json
           RUN_ID="${BUILD_RUN##*/}"
-          grep -q "/actions/runs/${RUN_ID}" attestation.json || {
+          # Exact run, not a prefix: RUN_ID comes from the published
+          # bundle.json, so "123" used to satisfy a check against run 1234567.
+          grep -q "/actions/runs/${RUN_ID}\"" attestation.json ||
+          grep -q "/actions/runs/${RUN_ID}/" attestation.json || {
             echo "attestation was not produced by buildRun ${BUILD_RUN}" >&2
             exit 1
           }
