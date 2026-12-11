@@ -42,14 +42,34 @@ fn temp_path(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// Escreve `bytes` em `path` via temporario + rename.
+///
+/// Os dados vao ao disco antes do rename, e o diretorio e sincronizado depois.
+/// Sem isso o rename pode sobreviver a uma queda de energia e os dados nao, e
+/// o resultado e um arquivo vazio que o portao de frescor (so mtime) aceita.
 pub(crate) fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
     let temp = temp_path(path)?;
-    let result = fs::write(&temp, bytes.as_ref()).and_then(|()| fs::rename(&temp, path));
+    let result = durable_write(&temp, bytes.as_ref()).and_then(|()| fs::rename(&temp, path));
     if result.is_err() {
         // A failed write or rename must not leave a stray sibling behind.
         let _ = fs::remove_file(&temp);
+        return result;
     }
-    result
+    sync_parent_dir(path)
+}
+
+fn durable_write(temp: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let mut file = fs::File::create(temp)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// Um rename so e duravel depois que o diretorio que o contem e sincronizado.
+fn sync_parent_dir(path: &Path) -> io::Result<()> {
+    let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) else {
+        return Ok(());
+    };
+    fs::File::open(dir)?.sync_all()
 }
 
 #[cfg(test)]

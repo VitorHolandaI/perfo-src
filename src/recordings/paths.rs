@@ -30,13 +30,38 @@ pub fn get_config() -> (PathBuf, usize) {
 
     let _ = fs::create_dir_all(&rec_dir);
 
-    let max_recs = std::env::var("PERFO_MAX_RECORDINGS")
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(DEFAULT_MAX_RECORDINGS)
-        .max(1);
+    let raw = std::env::var("PERFO_MAX_RECORDINGS").ok();
+    let max_recs = match parse_max_recordings(raw.as_deref()) {
+        Ok(limit) => limit,
+        Err(message) => {
+            // Falling back to the default here would delete recordings, since
+            // `record list` prunes before it lists. Keep everything and say so.
+            eprintln!("perfo: {message}; keeping every recording until it is fixed");
+            usize::MAX
+        }
+    };
 
     (rec_dir, max_recs)
+}
+
+/// The rotation limit from `PERFO_MAX_RECORDINGS`, or the default when unset.
+///
+/// A value that is not a plain number is an error rather than the default:
+/// guessing a small limit deletes the user's recordings. `0` is read as `1`,
+/// because a rotation that keeps nothing would discard the save that just
+/// happened.
+fn parse_max_recordings(raw: Option<&str>) -> Result<usize, String> {
+    let Some(value) = raw else {
+        return Ok(DEFAULT_MAX_RECORDINGS);
+    };
+    value
+        .parse::<usize>()
+        .map(|limit| limit.max(1))
+        .map_err(|_| {
+            format!(
+                "PERFO_MAX_RECORDINGS is {value:?}, expected a plain decimal count                  with no spaces or sign (for example 20)"
+            )
+        })
 }
 
 /// Reject ids that would escape the recordings directory. Ids normally come
@@ -150,6 +175,26 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// `record list` prunes before it lists, so a limit this code guessed is a
+    /// limit that deletes recordings. A typo in the variable must never be
+    /// read as "keep 5".
+    #[test]
+    fn a_malformed_recordings_limit_is_refused_instead_of_guessed() {
+        assert_eq!(parse_max_recordings(None), Ok(DEFAULT_MAX_RECORDINGS));
+        assert_eq!(parse_max_recordings(Some("20")), Ok(20));
+        // 0 would mean "keep nothing"; one recording is the floor.
+        assert_eq!(parse_max_recordings(Some("0")), Ok(1));
+
+        for bad in ["20 ", " 20", "20x", "x", "", "-1", "1e3", "٣"] {
+            let err = parse_max_recordings(Some(bad))
+                .expect_err(&format!("{bad:?} is not a limit and must be refused"));
+            assert!(
+                err.contains(bad) && err.contains("PERFO_MAX_RECORDINGS"),
+                "the message must name the variable and the offending value, got {err:?}"
+            );
+        }
     }
 
     #[test]

@@ -24,7 +24,12 @@ fn sweep_stale_temps(rec_dir: &Path) {
     let now = std::time::SystemTime::now();
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().is_none_or(|ext| ext != "tmp") {
+        // So os temporarios com a forma que `write_atomic` cria. Apagar
+        // qualquer `*.tmp` alcancaria um arquivo de outro programa quando
+        // PERFO_RECORDINGS_DIR aponta para uma pasta compartilhada.
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !(name.starts_with(".rec-") && name.ends_with(".tmp")) {
             continue;
         }
         let stale = entry
@@ -37,6 +42,35 @@ fn sweep_stale_temps(rec_dir: &Path) {
             let _ = fs::remove_file(&path);
         }
     }
+}
+
+/// Chave de rotacao de um nome de gravacao: (base, desempate).
+///
+/// A ordem e por nome porque o id ja carrega data e hora. Mas o sufixo de
+/// colisao de mesmo segundo quebra isso sozinho: `-` e 0x2D e `.` e 0x2E,
+/// entao `rec-X-1.json` ordena ABAIXO de `rec-X.json`, e a rotacao tratava a
+/// gravacao mais nova como a mais velha e a apagava primeiro.
+fn rotation_key(file_name: &str) -> (String, u64) {
+    let stem = file_name.strip_suffix(".json").unwrap_or(file_name);
+    match stem.rsplit_once('-') {
+        Some((base, tail)) if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) => {
+            // So e desempate quando o que sobra ainda parece um id completo;
+            // `rec-20261209-120000` tambem termina em digitos.
+            if base.len() > "rec-00000000".len() && base.contains('-') {
+                match tail.parse::<u64>() {
+                    Ok(suffix) => (base.to_string(), suffix),
+                    Err(_) => (stem.to_string(), 0),
+                }
+            } else {
+                (stem.to_string(), 0)
+            }
+        }
+        _ => (stem.to_string(), 0),
+    }
+}
+
+fn rotation_key_of(path: &Path) -> (String, u64) {
+    rotation_key(&path.file_name().unwrap_or_default().to_string_lossy())
 }
 
 pub fn prune_recordings(rec_dir: &Path, max_recs: usize) {
@@ -59,7 +93,7 @@ pub fn prune_recordings(rec_dir: &Path, max_recs: usize) {
             .collect();
 
         // Sort descending by name (rec-YYYYMMDD-HHMMSS.json) which is chronological
-        files.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+        files.sort_by_key(|b| std::cmp::Reverse(rotation_key_of(b)));
 
         if files.len() > max_recs {
             for f in &files[max_recs..] {
@@ -182,7 +216,7 @@ pub fn get_recordings_list() -> Vec<RecordingMetadata> {
             })
             .collect();
 
-        files.sort_by(|a, b| b.file_name().cmp(&a.file_name()));
+        files.sort_by_key(|b| std::cmp::Reverse(rotation_key_of(b)));
 
         for f in files.into_iter().take(max_recs) {
             if let Some(meta) = read_recording_metadata(&f) {
@@ -212,16 +246,35 @@ pub fn save_session_data(
 /// Nome livre para a sessao. O id tem resolucao de 1 segundo, e duas gravacoes
 /// salvas no mesmo segundo (parar e comecar de novo dentro dele) recebiam o
 /// mesmo nome: a segunda escrevia por cima da primeira.
-fn unique_recording_path(rec_dir: &Path, base_id: &str) -> (PathBuf, String) {
+/// Reserva um nome livre criando o arquivo com O_EXCL.
+///
+/// Checar `exists()` e so depois escrever deixava uma janela entre as duas
+/// coisas: dois `perfo` salvando no mesmo segundo escolhiam o mesmo nome e o
+/// segundo rename apagava a gravacao do primeiro em silencio. `create_new`
+/// resolve a disputa no kernel.
+fn unique_recording_path(rec_dir: &Path, base_id: &str) -> io::Result<(PathBuf, String)> {
     let mut candidate = base_id.to_string();
-    let mut suffix = 1;
+    let mut suffix = 1u32;
     loop {
         let path = rec_dir.join(format!("{candidate}.json"));
-        if !path.exists() {
-            return (path, candidate);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_) => return Ok((path, candidate)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                candidate = format!("{base_id}-{suffix}");
+                suffix += 1;
+                if suffix > 1000 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        format!("no free recording name for {base_id:?} after 1000 tries"),
+                    ));
+                }
+            }
+            Err(e) => return Err(e),
         }
-        candidate = format!("{base_id}-{suffix}");
-        suffix += 1;
     }
 }
 
@@ -233,7 +286,7 @@ fn save_session_data_in(
     metric_focus: &str,
 ) -> io::Result<RecordingMetadata> {
     let (date_str, time_str, base_id) = local_datetime_strings();
-    let (filepath, id_str) = unique_recording_path(rec_dir, &base_id);
+    let (filepath, id_str) = unique_recording_path(rec_dir, &base_id)?;
     let filename = format!("{}.json", id_str);
 
     let sample_count = samples.as_array().map(|a| a.len()).unwrap_or(0);
@@ -401,33 +454,43 @@ pub fn load_recording_payload(target: &str) -> io::Result<RecordingPayload> {
 
 pub fn delete_recording_by_id(target: &str) -> io::Result<bool> {
     let (rec_dir, _) = get_config();
-    let path = recording_path_for(target, &rec_dir)?;
+    delete_recording_in(&rec_dir, target)
+}
+
+fn delete_recording_in(rec_dir: &Path, target: &str) -> io::Result<bool> {
+    let path = recording_path_for(target, rec_dir)?;
 
     // Deleting is destructive and reachable from the CLI, so it stays inside
     // the recordings directory even when the caller passed an explicit path.
-    if !is_inside(&path, &rec_dir) {
+    if !is_inside(&path, rec_dir) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!("Refusing to delete outside the recordings directory: {path:?}"),
         ));
     }
 
-    if path.exists() {
-        let _ = fs::remove_file(&path);
-        let mut p = path.clone();
-        let stem = p
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("rec")
-            .to_string();
-        p.set_file_name(format!("{}.timeline.json", stem));
-        let _ = fs::remove_file(&p);
-        p.set_file_name(format!("{}.offsets.bin", stem));
-        let _ = fs::remove_file(&p);
-        Ok(true)
-    } else {
-        Ok(false)
+    if !path.exists() {
+        return Ok(false);
     }
+
+    // The recording itself decides the outcome: swallowing its error reported
+    // "deleted" for a file that is still on disk, and the widget then showed a
+    // list the user had just been told was shorter.
+    fs::remove_file(&path)?;
+
+    let mut p = path.clone();
+    let stem = p
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("rec")
+        .to_string();
+    // A sidecar is a cache of the recording that is already gone, so a failure
+    // to remove one is not a failure to delete; it is swept with the temps.
+    p.set_file_name(format!("{}.timeline.json", stem));
+    let _ = fs::remove_file(&p);
+    p.set_file_name(format!("{}.offsets.bin", stem));
+    let _ = fs::remove_file(&p);
+    Ok(true)
 }
 
 // qual:allow(test_quality, untested) reason: "prints the outcome of delete_recording_by_id, whose containment guard is tested"
@@ -450,6 +513,92 @@ pub fn delete_recording(target: Option<&str>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A gravacao desempatada no mesmo segundo e a MAIS NOVA. Ordenar por nome
+    /// cru a tratava como a mais velha, entao a rotacao apagava exatamente a
+    /// que o usuario acabara de salvar.
+    #[test]
+    fn the_same_second_tiebreak_sorts_as_the_newer_recording() {
+        assert_eq!(
+            rotation_key("rec-20261209-120000.json"),
+            ("rec-20261209-120000".to_string(), 0)
+        );
+        assert_eq!(
+            rotation_key("rec-20261209-120000-1.json"),
+            ("rec-20261209-120000".to_string(), 1)
+        );
+        assert!(
+            rotation_key("rec-20261209-120000-1.json") > rotation_key("rec-20261209-120000.json"),
+            "o desempate tem que ordenar como mais novo"
+        );
+        // Dois digitos nao podem ordenar como texto: -10 e mais novo que -9.
+        assert!(
+            rotation_key("rec-20261209-120000-10.json")
+                > rotation_key("rec-20261209-120000-9.json")
+        );
+        // Um id normal termina em digitos e nao pode virar desempate de outro.
+        assert_eq!(
+            rotation_key("rec-20261209-115959.json"),
+            ("rec-20261209-115959".to_string(), 0)
+        );
+        assert!(
+            rotation_key("rec-20261209-120000.json") > rotation_key("rec-20261209-115959.json")
+        );
+    }
+
+    /// A rotacao tem que podar a mais velha, nunca a recem-salva.
+    #[test]
+    fn rotation_keeps_the_newest_when_a_second_collides() {
+        let dir = std::env::temp_dir().join("perfo-rotation-tiebreak");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create scratch dir");
+
+        for name in [
+            "rec-20261209-115959.json",
+            "rec-20261209-120000.json",
+            "rec-20261209-120000-1.json",
+        ] {
+            fs::write(dir.join(name), "{}").expect("seed recording");
+        }
+
+        prune_recordings(&dir, 1);
+
+        assert!(
+            dir.join("rec-20261209-120000-1.json").exists(),
+            "a mais nova foi apagada"
+        );
+        assert!(!dir.join("rec-20261209-120000.json").exists());
+        assert!(!dir.join("rec-20261209-115959.json").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Reportar "apagado" para um arquivo que continua no disco fazia o widget
+    /// mostrar de volta a gravacao que ele acabara de dizer que sumiu.
+    #[test]
+    fn a_delete_that_fails_is_not_reported_as_done() {
+        let dir = std::env::temp_dir().join("perfo-delete-fails");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create scratch dir");
+
+        // Um diretorio no lugar do arquivo faz `remove_file` falhar com EISDIR,
+        // que e deterministico e vale tambem quando os testes rodam como root.
+        let stuck = dir.join("rec-20260101-000000.json");
+        fs::create_dir(&stuck).expect("create the stand-in");
+
+        let err = delete_recording_in(&dir, "rec-20260101-000000")
+            .expect_err("a removal that failed must not report success");
+        assert!(stuck.exists(), "the stand-in should still be there");
+        assert_ne!(err.kind(), io::ErrorKind::NotFound);
+
+        // Ausente continua sendo "nao achei", nao erro.
+        assert!(
+            !delete_recording_in(&dir, "rec-20261231-235959").expect("absent is not an error"),
+            "uma gravacao ausente nao e erro, mas tambem nao foi apagada"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn delete_refuses_targets_outside_the_recordings_dir() {
