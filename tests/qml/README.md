@@ -73,6 +73,17 @@ carrega `PERFO_ROOT/Panel.qml` por URL, sem cópia.
   execuções se sobrepõem na prática; com o buffer zerado por quem pede, o
   `[...][...]` não parseava. Foi pego rodando o widget de verdade, não aqui, e
   o teste existe para que não volte.
+- `tst_spool_keeps_ram_flat.qml` — a gravação não mora mais em RAM. A amostra
+  cheia custa 116 KB como objeto JS, quase tudo lista de processos; a reduzida
+  custa 231 bytes (ambos medidos comparando `VmHWM` de dois quickshell). O caso
+  afirma as duas metades: `processes` não sobrevive à redução, e todo campo que
+  a página desenha sobrevive. A lista de campos veio de grep na própria página,
+  não de memória.
+- `tst_spool_commands.qml` — durante a gravação a lista de processos está no
+  spool, então a janela do scrub sai por `record window <token>`; fora da
+  gravação continua `record inspect <arquivo>`. Também afirma que o fecho usa
+  `record finish` com token e contagem, e que o token é soltado — sem isso uma
+  gravação fecharia o spool da seguinte.
 - `tst_export_settles.qml` — um helper que não inicia não pode deixar o usuário
   no silêncio. `exportReport()` só avisa em `onExited`, e um start que falha não
   produz `exited`: o clique em EXPORT não dizia nada. Rodado contra a cópia sem

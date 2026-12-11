@@ -14,6 +14,9 @@ Column {
   /// e visivel para quem carrega o componente; alias e o jeito que o projeto ja
   /// usa (Panel.qml:21).
   property alias saveRecordingProc: saveRecordingProc
+  property alias appendSpoolProc: appendSpoolProc
+  property alias discardSpoolProc: discardSpoolProc
+  property alias inspectProc: inspectProc
   property color foreground: Color.foreground
   property string fontFamily: Style.font.family
   property string metric: "CPU"
@@ -45,7 +48,24 @@ Column {
   property real lastTopProcsUpdateTime: 0
 
   property bool isSessionRecording: false
+  /// A gravacao NAO mora mais aqui. Este buffer guarda so a serie reduzida
+  /// que desenha as barras; as amostras cheias vao para o disco conforme
+  /// chegam. Medido: 231 bytes por amostra reduzida em RAM contra 116 KB da
+  /// amostra cheia, porque o peso dela e a lista de processos. 24 h passam de
+  /// ~10 GB para ~20 MB, e esses 10 GB estavam dentro do processo do shell do
+  /// Omarchy, onde estourar derruba a sessao grafica e nao so o perfo.
   property var sessionRecordBuffer: []
+
+  /// Nomeia o spool em disco da gravacao corrente. Vazio quando nao ha
+  /// gravacao em andamento.
+  property string spoolToken: ""
+
+  /// Amostras cheias esperando para ir ao disco. Soltas no flush.
+  property var pendingSpoolSamples: []
+
+  /// Tamanho do lote. Alto demais segura RAM sem motivo, baixo demais gasta um
+  /// processo por amostra.
+  property int spoolFlushEvery: 30
   property int targetRecordSeconds: 120
   property bool showRecordMenu: false
   property bool recordCpu: true
@@ -146,9 +166,18 @@ Column {
           return cp
         })
       }
-      var nextBuf = sessionRecordBuffer.slice()
-      nextBuf.push(s)
-      sessionRecordBuffer = nextBuf
+      // Antes isto copiava o buffer inteiro a cada amostra, so para a troca
+      // da propriedade avisar quem desenha: O(n^2), ~3,7 bilhoes de copias de
+      // elemento em 86.400 amostras, com dois buffers vivos no pico. Agora a
+      // amostra cheia vai para o disco e so a reduzida fica, acrescentada no
+      // lugar; o aviso vem de activeHistoryLength, como no Panel.qml.
+      historyPage.pendingSpoolSamples.push(s)
+      sessionRecordBuffer.push(historyPage.reducedSample(s))
+      activeHistoryLength = sessionRecordBuffer.length
+      rebuildVisibleBars()
+      if (historyPage.pendingSpoolSamples.length >= historyPage.spoolFlushEvery) {
+        historyPage.flushSpool()
+      }
       if (sessionRecordBuffer.length >= targetRecordSeconds) {
         historyPage.stopAndSaveSession()
       }
@@ -441,6 +470,70 @@ Column {
         historyPage.sessionNotification = "Save failed (code " + exitCode + ")"
       }
       sessionNotificationTimer.restart()
+    }
+  }
+
+  Process {
+    id: appendSpoolProc
+    /// Quantas amostras este append leva. Serve para dizer quantas foram
+    /// perdidas se ele falhar, em vez de a gravacao sumir em silencio.
+    property int inFlight: 0
+    /// Quando a parada chega com um append no ar, o fecho espera por ele:
+    /// zero quando ninguem esta esperando, senao a contagem a passar ao
+    /// `record finish`.
+    property int finishWhenDone: 0
+    property string payloadToSend: ""
+    stdinEnabled: true
+    onStarted: {
+      if (payloadToSend.length > 0) {
+        appendSpoolProc.write(payloadToSend + "\n")
+        payloadToSend = ""
+      }
+    }
+    stdout: HelperAnswer {
+      id: appendAnswer
+      process: appendSpoolProc
+      label: "record append"
+      onOverflow: function(label) { historyPage.reportOversizedAnswer(label) }
+    }
+    onExited: function(exitCode, exitStatus) {
+      if (exitCode !== 0) {
+        // Um append que falha perde esse trecho da gravacao. Nao pode passar
+        // calado: o usuario tem que saber que o arquivo ficou com buraco.
+        console.warn("perfo: record append saiu com " + exitCode
+                     + "; " + appendSpoolProc.inFlight + " amostras perdidas")
+        historyPage.sessionNotification =
+          "Recording lost " + appendSpoolProc.inFlight + " samples (code " + exitCode + ")"
+        sessionNotificationTimer.restart()
+      }
+      appendSpoolProc.inFlight = 0
+
+      var pendingFinish = appendSpoolProc.finishWhenDone
+      appendSpoolProc.finishWhenDone = 0
+      if (pendingFinish > 0) {
+        historyPage.finishSpooledSession(pendingFinish)
+        return
+      }
+      // Lote que chegou enquanto este rodava.
+      if (historyPage.pendingSpoolSamples.length > 0) {
+        historyPage.flushSpool()
+      }
+    }
+  }
+
+  Process {
+    id: discardSpoolProc
+    stdout: HelperAnswer {
+      id: discardAnswer
+      process: discardSpoolProc
+      label: "record discard"
+      onOverflow: function(label) { historyPage.reportOversizedAnswer(label) }
+    }
+    onExited: function(exitCode, exitStatus) {
+      if (exitCode !== 0) {
+        console.warn("perfo: record discard saiu com " + exitCode
+                     + "; o spool pode ter ficado em disco")
+      }
     }
   }
 
@@ -2449,6 +2542,10 @@ Column {
   function startSessionRecording() {
     showRecordMenu = false
     sessionRecordBuffer = []
+    // Token novo por gravacao: ele nomeia o arquivo do spool, e o lado Rust
+    // so aceita [A-Za-z0-9_-].
+    historyPage.spoolToken = "s" + String(Date.now())
+    historyPage.pendingSpoolSamples = []
     targetRecordSeconds = currentZoomSeconds()
     isSessionRecording = true
     loadedSessionId = ""
@@ -2472,11 +2569,100 @@ Column {
     isSessionRecording = false
     showRecordMenu = false
     if (sessionRecordBuffer.length >= 1) {
-      saveSessionData(sessionRecordBuffer, sessionRecordBuffer.length)
+      historyPage.finishSpooledSession(sessionRecordBuffer.length)
     } else {
       sessionRecordBuffer = []
+      historyPage.discardSpool()
       sessionNotification = "Recording cancelled"
       sessionNotificationTimer.restart()
+    }
+  }
+
+  /// Despeja o lote pendente no spool em disco e solta a RAM.
+  ///
+  /// Um append por vez: se ainda ha um rodando, o proprio `onExited` dele
+  /// chama de novo, entao o lote nunca e escrito fora de ordem.
+  function flushSpool() {
+    if (historyPage.spoolToken.length === 0) return
+    if (historyPage.pendingSpoolSamples.length === 0) return
+    if (appendSpoolProc.running) return
+
+    var batch = historyPage.pendingSpoolSamples
+    historyPage.pendingSpoolSamples = []
+    var lines = []
+    for (var i = 0; i < batch.length; i++) {
+      lines.push(JSON.stringify(batch[i]))
+    }
+    appendSpoolProc.inFlight = lines.length
+    appendSpoolProc.payloadToSend = lines.join("\n")
+    appendSpoolProc.command = [
+      historyPage.perfoBinPath, "record", "append", historyPage.spoolToken
+    ]
+    appendSpoolProc.running = true
+  }
+
+  /// Fecha o spool num rec-*.json. `record finish` imprime o mesmo JSON que
+  /// `record save`, entao quem trata o resultado continua sendo o mesmo.
+  function finishSpooledSession(sampleCount) {
+    if (historyPage.spoolToken.length === 0) {
+      historyPage.sessionNotification = "Recording had no spool to close"
+      sessionNotificationTimer.restart()
+      return
+    }
+    // O que sobrou do lote tem que entrar antes do fecho, senao os ultimos
+    // segundos da gravacao ficam de fora do arquivo.
+    historyPage.flushSpool()
+    if (appendSpoolProc.running) {
+      // O `onExited` do append fecha, porque fechar agora perderia o lote.
+      appendSpoolProc.finishWhenDone = Number(sampleCount) || 0
+      return
+    }
+    saveRecordingProc.payloadToSend = ""
+    saveRecordingProc.command = [
+      historyPage.perfoBinPath, "record", "finish",
+      historyPage.spoolToken,
+      String(Number(sampleCount) || 0),
+      historyPage.recordingFocusSummary()
+    ]
+    saveRecordingProc.running = true
+    historyPage.spoolToken = ""
+  }
+
+  /// Joga fora a gravacao em andamento, para o spool nao ficar ocupando disco.
+  function discardSpool() {
+    if (historyPage.spoolToken.length === 0) return
+    discardSpoolProc.command = [
+      historyPage.perfoBinPath, "record", "discard", historyPage.spoolToken
+    ]
+    discardSpoolProc.running = true
+    historyPage.spoolToken = ""
+    historyPage.pendingSpoolSamples = []
+  }
+
+  /// A amostra sem a parte cara: os numeros que desenham as barras, nos mesmos
+  /// campos que `timeline_sample` produz no lado Rust, para a serie da
+  /// gravacao viva e a da gravacao carregada terem a mesma forma.
+  function reducedSample(s) {
+    return {
+      timestamp: s.timestamp,
+      cpu: s.cpu,
+      mem: s.mem,
+      io_mb: s.io_mb,
+      gpu: s.gpu,
+      read_bps: s.read_bps,
+      write_bps: s.write_bps,
+      net_rx_bps: s.net_rx_bps,
+      net_tx_bps: s.net_tx_bps,
+      net_rate: s.net_rate,
+      cpu_temp_c: s.cpu_temp_c,
+      gpu_temp_c: s.gpu_temp_c,
+      disk_temp_c: s.disk_temp_c,
+      fan_rpm: s.fan_rpm,
+      per_core_temp_c: s.per_core_temp_c,
+      // O nome do processo de topo e o unico pedaco da lista que vale guardar:
+      // e o que o scrub mostra enquanto a janela do disco nao chegou.
+      top_process: (s.processes && s.processes.length > 0)
+        ? (s.processes[0].name || s.processes[0].cmd || "") : ""
     }
   }
 
@@ -2616,6 +2802,20 @@ Column {
     onSettled: function(reason) { historyPage.releaseFetchGuard(reason) }
   }
   ProcessDeadline {
+    id: appendDeadline
+    process: appendSpoolProc
+    label: "record append"
+    budgetMs: 20000
+    onSettled: function(reason) { historyPage.reportSettledHelper(appendDeadline.label, reason) }
+  }
+  ProcessDeadline {
+    id: discardDeadline
+    process: discardSpoolProc
+    label: "record discard"
+    budgetMs: 10000
+    onSettled: function(reason) { historyPage.reportSettledHelper(discardDeadline.label, reason) }
+  }
+  ProcessDeadline {
     id: saveDeadline
     process: saveRecordingProc
     label: "recording save"
@@ -2637,21 +2837,22 @@ Column {
   }
 
   function fetchProcessWindow(idx) {
-    if (!loadedSessionPath || loadedSessionPath.length === 0) return
+    // Durante a gravacao a lista de processos esta no spool, nao num
+    // rec-*.json: e assim que o scrub alcanca o inicio da gravacao sem a
+    // gravacao estar em RAM.
+    var recording = historyPage.spoolToken.length > 0
+    if (!recording && (!loadedSessionPath || loadedSessionPath.length === 0)) return
     if (isFetchingWindow) {
       pendingFetchIndex = idx
       return
     }
     isFetchingWindow = true
     inspectProc.requestedIndex = idx
-    inspectProc.command = [
-      historyPage.perfoBinPath,
-      "record",
-      "inspect",
-      historyPage.loadedSessionPath,
-      String(idx),
-      "25"
-    ]
+    inspectProc.command = recording
+      ? [historyPage.perfoBinPath, "record", "window",
+         historyPage.spoolToken, String(idx), "25"]
+      : [historyPage.perfoBinPath, "record", "inspect",
+         historyPage.loadedSessionPath, String(idx), "25"]
     inspectProc.running = true
   }
 
@@ -2854,7 +3055,9 @@ Column {
     var list = null
     if (selectedSample.processes && selectedSample.processes.length > 0) {
       list = selectedSample.processes.slice()
-    } else if (loadedSessionId.length > 0 && windowProcessCache && windowProcessCache[effectiveIndex]) {
+    } else if (windowProcessCache && windowProcessCache[effectiveIndex]) {
+      // Sem exigir sessao carregada: durante a gravacao a lista vem do spool
+      // pelo mesmo cache, porque a amostra em RAM ja nao a carrega.
       list = windowProcessCache[effectiveIndex].slice()
     }
 
