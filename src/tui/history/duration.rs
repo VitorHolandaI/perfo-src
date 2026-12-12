@@ -17,8 +17,10 @@ pub const RECORD_MINUTE_PRESETS: [usize; 4] = [2, 5, 10, 40];
 /// ~2.3 GB of file. Matches what the QML widget already offered.
 pub const MAX_CUSTOM_MINUTES: usize = 1440;
 
-/// Three digits is enough to type the ceiling and no more.
-const MAX_CUSTOM_DIGITS: usize = 3;
+/// Quantos digitos o teto tem. Derivado de `MAX_CUSTOM_MINUTES` de proposito:
+/// escrito a mao, ficou em 3 quando o teto subiu para 1440, e a tela passou a
+/// oferecer `type 1-1440 min` num campo onde o quarto digito nao entrava.
+const MAX_CUSTOM_DIGITS: usize = MAX_CUSTOM_MINUTES.ilog10() as usize + 1;
 
 /// One sample per second, see the module docs.
 const SAMPLES_PER_MINUTE: usize = 60;
@@ -164,14 +166,39 @@ mod tests {
     }
 
     #[test]
-    fn custom_minutes_take_digits_only_up_to_three() {
+    fn custom_minutes_take_digits_only_and_stop_at_the_ceiling_width() {
         let mut state = HistoryState::default();
         for c in ['1', 'x', '5', ' ', '0', '9'] {
             state.push_custom_minutes_digit(c);
         }
-        assert_eq!(state.record_custom_minutes, "150");
+        assert_eq!(state.record_custom_minutes, "1509");
         state.pop_custom_minutes_digit();
-        assert_eq!(state.record_custom_minutes, "15");
+        assert_eq!(state.record_custom_minutes, "150");
+    }
+
+    /// O teto que a tela anuncia tem que caber no campo. Nao cabia: o limite
+    /// de digitos estava escrito a mao em 3 e ficou para tras quando o teto
+    /// subiu de 120 para 1440, entao `type 1-1440 min` oferecia um valor que
+    /// era impossivel digitar.
+    #[test]
+    fn the_announced_ceiling_can_actually_be_typed() {
+        let teto = MAX_CUSTOM_MINUTES.to_string();
+        let mut state = HistoryState {
+            record_duration: RecordDuration::Custom,
+            ..HistoryState::default()
+        };
+        for c in teto.chars() {
+            state.push_custom_minutes_digit(c);
+        }
+        assert_eq!(
+            state.record_custom_minutes, teto,
+            "o campo nao aceita o teto que a propria tela oferece"
+        );
+        assert_eq!(
+            state.chosen_record_samples(),
+            Ok(MAX_CUSTOM_MINUTES * SAMPLES_PER_MINUTE),
+            "o teto digitado tem que ser aceito pela validacao tambem"
+        );
     }
 
     #[test]
