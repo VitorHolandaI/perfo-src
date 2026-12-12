@@ -443,7 +443,17 @@ impl SpoolWriter {
         self.samples.write_all(b"\n")?;
         self.offset += line.len() as u64 + 1;
         self.written += 1;
-        Ok(())
+        // Esvaziar os dois a cada amostra, e nao deixar o BufWriter decidir.
+        // O indice escreve 8 bytes por amostra, entao ele nunca enchia os 8 KB
+        // do buffer: numa gravacao de 150 amostras o .ndjson ja tinha 2,4 MB e
+        // o .idx tinha ZERO. Isso deixava `record window` cego numa gravacao
+        // viva e fazia uma queda do processo levar o indice inteiro.
+        //
+        // A 1 amostra por segundo o buffer nao estava comprando nada mesmo.
+        // flush, nao sync_all: isto e para outro processo conseguir ler e para
+        // sobreviver a uma queda do processo, nao a falta de luz.
+        self.samples.flush()?;
+        self.index.flush()
     }
 
     pub fn sample_count(&self) -> usize {
@@ -833,6 +843,45 @@ mod tests {
             spool_path(&dir, "novo").expect("token").exists(),
             "o sweep levou o spool de uma gravacao viva"
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// O indice tem que ser legivel ENQUANTO a gravacao acontece, senao o
+    /// scrub ao vivo le do disco e nao acha nada. Numa gravacao real de 150
+    /// amostras o .ndjson tinha 2,4 MB e o .idx tinha zero byte, porque 8
+    /// bytes por amostra nunca enchiam o buffer de 8 KB do BufWriter.
+    #[test]
+    fn the_index_is_readable_while_the_recording_is_still_running() {
+        let dir = scratch("live-index");
+        let mut spool = SpoolWriter::create_in(&dir, 10, "viva").expect("abre o spool");
+
+        for i in 0..3 {
+            spool
+                .push(&serde_json::json!({
+                    "timestamp": format!("t{i}"),
+                    "processes": [{"name": format!("p{i}")}]
+                }))
+                .expect("escreve a amostra");
+        }
+
+        // Sem finish: a gravacao ainda esta acontecendo.
+        let offsets = read_index(&index_path(&dir, "viva").expect("token")).expect("le o indice");
+        assert_eq!(
+            offsets.len(),
+            3,
+            "o indice nao acompanhou as amostras ja escritas"
+        );
+
+        // E a janela, que e o que o scrub usa, tem que enxergar as tres.
+        let doc = window_from_spool_in(&dir, "viva", 1, 5).expect("janela");
+        assert_eq!(doc["sample_count"], 3);
+        let slices = doc["slices"].as_array().expect("array");
+        assert_eq!(slices.len(), 3, "a janela nao viu a gravacao em andamento");
+        assert_eq!(slices[2]["processes"][0]["name"], "p2");
+
+        let meta = spool.finish(3, "ALL").expect("fecha");
+        assert_eq!(meta.sample_count, 3);
 
         let _ = fs::remove_dir_all(&dir);
     }

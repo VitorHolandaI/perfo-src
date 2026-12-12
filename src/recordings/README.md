@@ -162,7 +162,13 @@ escrito conforme a amostra chega:
   andamento alcancar o inicio dela sem a gravacao estar em RAM.
 
 Ao lado do spool anda um indice, `.spool-<token>.idx`: um u64 little-endian por
-amostra com o offset onde a linha dela comeca. Sem ele, ler a amostra 30.000
+amostra com o offset onde a linha dela comeca. O `SpoolWriter` esvazia os dois
+arquivos a cada amostra em vez de deixar o `BufWriter` decidir: o indice
+escreve 8 bytes por amostra e nunca enchia os 8 KB do buffer, entao numa
+gravacao real de 150 amostras o `.ndjson` tinha 2,4 MB e o `.idx` tinha ZERO.
+Isso deixava `record window` cego numa gravacao viva e fazia uma queda do
+processo levar o indice inteiro. A 1 amostra por segundo o buffer nao estava
+comprando nada. Sem ele, ler a amostra 30.000
 custaria varrer o arquivo. Uma amostra ilegivel e pulada em vez de derrubar a
 janela, porque o spool esta sendo escrito agora e a ultima linha pode estar
 pela metade.
