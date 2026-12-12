@@ -265,6 +265,7 @@ pub fn list_recordings() -> io::Result<()> {
     super::write_stdout_line(&json_str)
 }
 
+// qual:allow(test_quality, untested) reason: "resolve a config e delega para save_session_data_in, que e testado; desde o spool so o record save da CLI passa por aqui"
 pub fn save_session_data(
     samples: Value,
     dur_secs: u64,

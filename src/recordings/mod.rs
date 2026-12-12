@@ -4,7 +4,7 @@ mod export;
 mod format;
 mod offsets;
 mod paths;
-mod spool;
+pub mod spool;
 mod store;
 #[cfg(test)]
 mod test_support;

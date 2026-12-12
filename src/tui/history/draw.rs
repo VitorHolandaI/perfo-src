@@ -56,7 +56,7 @@ pub fn draw_history(frame: &mut Frame, area: Rect, ui: &Ui, state: &HistoryState
 /// The `● REC` / `⏸` badge and its subsystem summary.
 fn recording_tag(state: &HistoryState, ui: &Ui) -> Span<'static> {
     if state.is_session_recording {
-        let cur = state.session_record_buffer.len();
+        let cur = state.session_record_count;
         let tot = state.target_record_seconds;
         let (c_m, c_s) = crate::units::minutes_seconds(cur as u64);
         let (t_m, t_s) = crate::units::minutes_seconds(tot as u64);

@@ -44,15 +44,24 @@ use super::HistoryState;
 
 impl HistoryState {
     pub fn stop_and_save_session(&mut self) {
-        if !self.is_session_recording || self.session_record_buffer.is_empty() {
+        if !self.is_session_recording || self.session_record_count == 0 {
             self.is_session_recording = false;
-            self.session_record_buffer.clear();
+            if let Some(spool) = self.session_spool.take() {
+                let _ = spool.discard();
+            }
+            self.session_record_count = 0;
             return;
         }
         self.is_session_recording = false;
-        let dur = self.session_record_buffer.len() as u64;
-        let val = serde_json::to_value(&self.session_record_buffer)
-            .unwrap_or(serde_json::Value::Array(Vec::new()));
+        let dur = self.session_record_count as u64;
+        let Some(spool) = self.session_spool.take() else {
+            self.export_status = Some((
+                "Failed to save: the session had no spool open".to_string(),
+                Instant::now(),
+            ));
+            self.session_record_count = 0;
+            return;
+        };
         // The depth belongs in the focus label: two recordings of the same
         // subsystems are not comparable if one kept 8 processes and the other
         // kept every one.
@@ -61,7 +70,7 @@ impl HistoryState {
             self.recording_mask.summary(),
             process_depth_label(self.record_process_depth)
         );
-        match crate::recordings::save_session_data(val, dur, &focus) {
+        match spool.finish(dur, &focus) {
             Ok(meta) => {
                 let rec_id = meta.id.clone();
                 let dur_str = meta.duration.clone();
@@ -78,7 +87,7 @@ impl HistoryState {
                 self.export_status = Some((format!("Failed to save: {}", e), Instant::now()));
             }
         }
-        self.session_record_buffer.clear();
+        self.session_record_count = 0;
     }
 
     pub fn open_record_modal(&mut self) {
@@ -150,8 +159,26 @@ impl HistoryState {
         };
         self.target_record_seconds = target;
         self.record_modal = false;
+        // Token por gravacao; nomeia o arquivo do spool.
+        let token = format!(
+            "tui-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        );
+        match crate::recordings::spool::SpoolWriter::create(&token) {
+            Ok(spool) => self.session_spool = Some(spool),
+            Err(e) => {
+                // Sem lugar para escrever nao ha gravacao. Dizer agora e muito
+                // melhor que descobrir no fim, com a sessao toda perdida.
+                self.export_status = Some((format!("Cannot start recording: {e}"), Instant::now()));
+                self.is_session_recording = false;
+                return;
+            }
+        }
+        self.session_record_count = 0;
         self.is_session_recording = true;
-        self.session_record_buffer.clear();
         let summary = self.recording_mask.summary();
         self.export_status = Some((
             format!(

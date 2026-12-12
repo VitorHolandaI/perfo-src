@@ -15,10 +15,17 @@ It reads `CpuSnapshot` from `src/data/cpu/` and writes through
 **A ring buffer of live samples** (`samples`, capped at `max_samples`), drawn
 as a chart you can scrub. This exists whether or not a recording is running.
 
-**A session recorder** that, while armed, copies each sample into
-`session_record_buffer` and on stop hands the whole buffer to
-`save_session_data`. Nothing reaches disk until then, which is where the RAM
-cost of a long recording comes from.
+**A session recorder** that, while armed, writes each sample to disk as it
+arrives, through `session_spool` (a `SpoolWriter` from
+`src/recordings/spool.rs`), and on stop closes that spool into a normal
+`rec-*.json`. `session_record_count` is what the `● REC` badge counts.
+
+It used to copy each sample into a `session_record_buffer: Vec<HistorySample>`
+and hand the whole buffer to `save_session_data` on stop, which also made a
+full `serde_json::Value` copy of it. Nothing reached disk until then, so a long
+recording cost RAM before it cost disk, and that is why the typed duration was
+capped at 120 minutes. The cost is now one sample, the limit is disk, and the
+ceiling is 1440 minutes (`MAX_CUSTOM_MINUTES`).
 
 ## Files
 
@@ -77,7 +84,9 @@ process, so the replay does not offer to trace a reused pid.
 
 ```
 TUI tick ──> record.rs::record_snapshot ──> samples (ring)
-                                       └──> session_record_buffer (while armed)
+                                       └──> session_spool (while armed)
+                                                 │ one line per sample,
+                                                 │ straight to disk
                                                  │ on stop
                                                  ▼
                                    session.rs::stop_and_save_session

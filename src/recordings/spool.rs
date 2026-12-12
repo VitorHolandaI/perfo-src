@@ -382,6 +382,93 @@ fn read_index(path: &Path) -> io::Result<Vec<u64>> {
         .collect())
 }
 
+/// Escritor de spool com estado, para quem grava dentro do proprio processo.
+///
+/// O widget fala com o spool pela CLI (`record append`), um processo por lote.
+/// O TUI esta no mesmo crate, entao mantem o arquivo aberto e escreve a
+/// amostra assim que ela existe. O custo de memoria e uma amostra, nao a
+/// gravacao: era o `Vec<HistorySample>` inteiro mais a copia em `Value` que o
+/// `serde_json::to_value` fazia no fim, e e por isso que o TUI tinha teto de
+/// duracao.
+///
+/// ```no_run
+/// # use perfo::recordings::spool::SpoolWriter;
+/// let mut spool = SpoolWriter::create("sessao-1")?;
+/// spool.push(&serde_json::json!({"timestamp": "12:00:00", "cpu": 3.0}))?;
+/// let meta = spool.finish(1, "ALL @30p")?;
+/// # Ok::<(), std::io::Error>(())
+/// ```
+pub struct SpoolWriter {
+    rec_dir: PathBuf,
+    max_recs: usize,
+    token: String,
+    samples: BufWriter<fs::File>,
+    index: BufWriter<fs::File>,
+    offset: u64,
+    written: usize,
+}
+
+impl SpoolWriter {
+    /// Abre um spool novo. O token nomeia o arquivo e segue a mesma regra do
+    /// caminho pela CLI.
+    pub fn create(token: &str) -> io::Result<Self> {
+        let (rec_dir, max_recs) = get_config();
+        Self::create_in(&rec_dir, max_recs, token)
+    }
+
+    pub fn create_in(rec_dir: &Path, max_recs: usize, token: &str) -> io::Result<Self> {
+        let path = spool_path(rec_dir, token)?;
+        // Uma gravacao nova nunca continua a anterior: um spool deixado para
+        // tras por uma queda viraria amostra fantasma no inicio desta.
+        let _ = fs::remove_file(&path);
+        let index = index_path(rec_dir, token)?;
+        let _ = fs::remove_file(&index);
+        Ok(Self {
+            rec_dir: rec_dir.to_path_buf(),
+            max_recs,
+            token: token.to_string(),
+            samples: BufWriter::new(fs::File::create(&path)?),
+            index: BufWriter::new(fs::File::create(&index)?),
+            offset: 0,
+            written: 0,
+        })
+    }
+
+    /// Acrescenta uma amostra. Erro de escrita sobe: uma gravacao que perdeu
+    /// amostra em silencio e pior que uma que parou e disse.
+    pub fn push(&mut self, sample: &Value) -> io::Result<()> {
+        let line = serde_json::to_vec(sample).map_err(io::Error::other)?;
+        self.index.write_all(&self.offset.to_le_bytes())?;
+        self.samples.write_all(&line)?;
+        self.samples.write_all(b"\n")?;
+        self.offset += line.len() as u64 + 1;
+        self.written += 1;
+        Ok(())
+    }
+
+    pub fn sample_count(&self) -> usize {
+        self.written
+    }
+
+    /// Fecha o spool num `rec-*.json` normal.
+    pub fn finish(mut self, dur_secs: u64, metric_focus: &str) -> io::Result<RecordingMetadata> {
+        self.samples.flush()?;
+        self.index.flush()?;
+        finish_recording_in(
+            &self.rec_dir,
+            self.max_recs,
+            &self.token,
+            dur_secs,
+            metric_focus,
+        )
+    }
+
+    /// Joga fora a gravacao em andamento.
+    pub fn discard(self) -> io::Result<bool> {
+        discard_spool_in(&self.rec_dir, &self.token)
+    }
+}
+
 /// Joga fora uma gravacao em andamento.
 // qual:allow(test_quality, untested) reason: "resolve a config e imprime; o descarte e exercitado em discard_spool_in"
 pub fn discard_spool(token: Option<&str>) -> io::Result<()> {
