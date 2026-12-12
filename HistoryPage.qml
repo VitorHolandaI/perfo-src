@@ -747,6 +747,14 @@ Column {
             historyPage.applyCustomMinutes(customMinutesInput.text)
             event.accepted = true
           }
+          // O Enter do teclado numerico e Key_Enter, outra tecla que
+          // Keys.onReturnPressed nao pega. Sem isto, quem digita o span e
+          // aperta o Enter do numerico nao via nada acontecer: nem o span
+          // aplicado, nem mensagem de recusa.
+          Keys.onEnterPressed: function(event) {
+            historyPage.applyCustomMinutes(customMinutesInput.text)
+            event.accepted = true
+          }
         }
 
         PlainText {

@@ -99,6 +99,12 @@ vermelho. É o mesmo defeito que os digests do `bundle.json` e a lista do
 `qmllint` no CI já tiveram, e por isso o piso existe — um glob que não casa
 nada passaria calado.
 
+- `tst_custom_span_limits.qml` — o span custom aceita até 1440 min (24 h), não
+  120. Existe porque o limite real não estava afirmado em lugar nenhum, e uma
+  recusa silenciosa é indistinguível de um teto baixo para quem está usando.
+  Também afirma que acima do teto o usuário é avisado, em vez de nada
+  acontecer.
+
 - `mutations.py` — prova que cada caso discrimina. Para cada um aplica uma
   mutação que quebra o mecanismo que ele afirma cobrir e exige que o caso fique
   vermelho. Dois casos desta suíte passavam por engano antes disso existir, um

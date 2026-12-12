@@ -106,6 +106,12 @@ MUTATIONS = [
   "    var recording = false",
   "a janela do scrub volta a sair por `record inspect` durante a gravacao, "
   "quando a gravacao ainda nao e um rec-*.json e nao existe arquivo para ler"),
+
+ ("tst_custom_span_limits.qml", "root", "HistoryPage.qml",
+  "    if (!isNaN(num) && num >= 1 && num <= 1440 && /^\\d+$/.test(str)) {",
+  "    if (!isNaN(num) && num >= 1 && num <= 120 && /^\\d+$/.test(str)) {",
+  "o span custom passa a recusar acima de 120 min, que era justamente a "
+  "suspeita de teto baixo"),
 ]
 
 def run(case, tree):
