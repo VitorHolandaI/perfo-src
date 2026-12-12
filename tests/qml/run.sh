@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # Regression cases for HistoryPage.qml, run under quickshell.
 #
 # The cases load the real Panel.qml. qs.Commons and qs.Ui come from ./stubs
@@ -55,16 +55,25 @@ run_case() {
     esac
 }
 
-run_case tst_record_mask.qml "$root" || failures=$((failures + 1))
-run_case tst_save_current.qml "$root" || failures=$((failures + 1))
-run_case tst_fetch_guard.qml "$work/nobin" || failures=$((failures + 1))
-run_case tst_export_settles.qml "$work/nobin" || failures=$((failures + 1))
-run_case tst_process_deadline.qml "$root" || failures=$((failures + 1))
-run_case tst_process_deadline_failed_start.qml "$root" || failures=$((failures + 1))
-run_case tst_helper_answer.qml "$root" || failures=$((failures + 1))
-run_case tst_helper_answer_reset.qml "$root" || failures=$((failures + 1))
-run_case tst_dash_temperatures.qml "$root" || failures=$((failures + 1))
-run_case tst_save_result_not_stale.qml "$root" || failures=$((failures + 1))
+# Os casos sao o glob, nao uma lista escrita a mao. A lista que estava aqui
+# ficou para tras de dois casos novos e a suite reportou "ok" tendo pulado os
+# dois: verde que nao olhou nada e pior que vermelho. Mesmo defeito que os
+# digests do bundle.json e a lista do qmllint no CI ja tiveram.
+cases=(tst_*.qml)
+if [ "${#cases[@]}" -lt 12 ]; then
+    printf 'achei %s casos tst_*.qml; o glob esta errado\n' "${#cases[@]}" >&2
+    exit 1
+fi
+
+for case_file in "${cases[@]}"; do
+    # Estes dois provam o que acontece quando o helper NAO existe, entao
+    # precisam de um caminho sem binario.
+    case "$case_file" in
+        tst_fetch_guard.qml|tst_export_settles.qml) case_root="$work/nobin" ;;
+        *) case_root="$root" ;;
+    esac
+    run_case "$case_file" "$case_root" || failures=$((failures + 1))
+done
 
 if [ "$failures" -ne 0 ]; then
     printf '\n%s caso(s) falharam\n' "$failures" >&2

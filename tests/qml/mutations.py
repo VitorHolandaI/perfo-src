@@ -94,6 +94,18 @@ MUTATIONS = [
   '      saveRecordingProc.lastSavedPath = ""\n      saveRecordingProc.lastSavedId = ""\n      saveRecordingProc.lastSavedDuration = ""\n',
   '',
   "resultado da gravacao anterior sobrevive para a seguinte"),
+
+ ("tst_spool_keeps_ram_flat.qml", "root", "HistoryPage.qml",
+  "  function reducedSample(s) {\n    return {",
+  "  function reducedSample(s) {\n    return s\n    return {",
+  "a reducao devolve a amostra cheia, com a lista de processos que custa "
+  "116 KB de RAM, que e justamente o que ela existe para tirar"),
+
+ ("tst_spool_commands.qml", "root", "HistoryPage.qml",
+  "    var recording = historyPage.spoolToken.length > 0",
+  "    var recording = false",
+  "a janela do scrub volta a sair por `record inspect` durante a gravacao, "
+  "quando a gravacao ainda nao e um rec-*.json e nao existe arquivo para ler"),
 ]
 
 def run(case, tree):

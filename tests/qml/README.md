@@ -92,6 +92,13 @@ carrega `PERFO_ROOT/Panel.qml` por URL, sem cópia.
   sem exercitar nada.
 - `one_case.sh` — roda um caso só e imprime a linha `RESULT`. Existe para o
   `mutations.py`; para rodar a suíte use o `run.sh`.
+O `run.sh` descobre os casos por glob `tst_*.qml`, com piso de 12. A lista
+escrita à mão que estava ali ficou para trás de dois casos novos e a suíte
+reportou `ok` tendo pulado os dois: verde que não olhou nada é pior que
+vermelho. É o mesmo defeito que os digests do `bundle.json` e a lista do
+`qmllint` no CI já tiveram, e por isso o piso existe — um glob que não casa
+nada passaria calado.
+
 - `mutations.py` — prova que cada caso discrimina. Para cada um aplica uma
   mutação que quebra o mecanismo que ele afirma cobrir e exige que o caso fique
   vermelho. Dois casos desta suíte passavam por engano antes disso existir, um
