@@ -77,6 +77,12 @@ pub(super) fn sanitize_recording_id(target: &str) -> io::Result<&str> {
 }
 
 /// Map an id or explicit path to the file it names, without touching the disk.
+/// O caminho da gravacao que um id ou caminho nomeia, resolvendo a config.
+pub fn recording_path_for_target(target: &str) -> io::Result<PathBuf> {
+    let (rec_dir, _) = get_config();
+    recording_path_for(target, &rec_dir)
+}
+
 pub(super) fn recording_path_for(target: &str, rec_dir: &Path) -> io::Result<PathBuf> {
     if target.ends_with(".json") {
         if let Some(rest) = target.strip_prefix("~/") {

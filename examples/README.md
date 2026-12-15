@@ -18,7 +18,26 @@ carregar uma gravação salva.
 cargo run --release --example replay_cost -- rec-20261211-200648
 ```
 
-Medido com ele: uma gravação de 485 MB (40.000 amostras) custa **4,55 GB** de
-pico, ou 9,4x o tamanho do arquivo, porque o arquivo vira `Value` inteiro antes
-de virar `Vec<HistorySample>`. É o problema que o `spool.rs` resolveu do lado
-da escrita, ainda de pé do lado da leitura.
+Dois modos: `antigo` reproduz o caminho que o replay usava até a v0.1.9, e
+`novo` mede o atual.
+
+```bash
+cargo run --release --example replay_cost -- rec-20261215-162511 antigo
+cargo run --release --example replay_cost -- rec-20261215-162511 novo
+```
+
+O modo `antigo` carrega o arquivo inteiro aqui dentro em vez de chamar código
+do produto: a função que fazia isso (`load_recording_payload`) saiu quando
+deixou de ter chamador, e sem reproduzi-la a regressão não teria com o que ser
+comparada.
+
+Medido numa gravação de 425 MB com 40.000 amostras:
+
+| caminho | pico de RSS |
+| --- | --- |
+| arquivo inteiro (antigo) | 3,65 GB |
+| série reduzida, primeira carga | 244 MB |
+| série reduzida, com sidecar | **137 MB** |
+
+O pico do caminho novo não muda conforme se navega: medido nos índices 0,
+20.000 e 39.999, ficou igual nos três.

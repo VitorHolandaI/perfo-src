@@ -12,16 +12,16 @@ mod timeline;
 
 pub use export::export_from_stdin;
 pub use format::format_duration;
-pub use offsets::{inspect_recording, load_offsets, scan_sample_offsets};
+pub use offsets::{inspect_recording, load_offsets, recording_window, scan_sample_offsets};
 pub use paths::{
-    default_recordings_dir, get_config, get_home_dir, resolve_recording_path,
-    DEFAULT_MAX_RECORDINGS,
+    default_recordings_dir, get_config, get_home_dir, recording_path_for_target,
+    resolve_recording_path, DEFAULT_MAX_RECORDINGS,
 };
 pub use store::{
     delete_recording, delete_recording_by_id, get_recording, get_recordings_list, list_recordings,
-    load_recording_payload, prune_recordings, save_recording, save_session_data,
+    prune_recordings, save_recording, save_session_data,
 };
-pub use timeline::get_timeline;
+pub use timeline::{get_timeline, timeline_series};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

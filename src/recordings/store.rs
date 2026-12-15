@@ -502,25 +502,6 @@ pub fn get_recording(target: Option<&str>) -> io::Result<()> {
     out.flush()
 }
 
-pub fn load_recording_payload(target: &str) -> io::Result<RecordingPayload> {
-    let (rec_dir, _) = get_config();
-    let path = recording_path_for(target, &rec_dir)?;
-
-    if !path.exists() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("Recording file not found: {:?}", path),
-        ));
-    }
-
-    // `from_reader` evita manter o arquivo inteiro numa String antes de
-    // deserializar: numa gravacao de 108 MB isso era uma copia de 108 MB.
-    let reader = io::BufReader::new(fs::File::open(&path)?);
-    let payload: RecordingPayload = serde_json::from_reader(reader)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("Invalid JSON: {}", e)))?;
-    Ok(payload)
-}
-
 pub fn delete_recording_by_id(target: &str) -> io::Result<bool> {
     let (rec_dir, _) = get_config();
     delete_recording_in(&rec_dir, target)

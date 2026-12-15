@@ -229,7 +229,14 @@ pub struct HistoryState {
     // Saved replay playback
     pub loaded_session_id: Option<String>,
     pub loaded_session_title: Option<String>,
+    /// A serie reduzida da gravacao carregada: os numeros que desenham o
+    /// grafico, sem as listas de processo, que ficam no disco.
     pub loaded_samples: Vec<HistorySample>,
+    /// O arquivo da gravacao carregada, de onde as listas de processo vem.
+    pub loaded_session_path: Option<std::path::PathBuf>,
+    /// Listas de processo ja lidas do disco, por indice. Limitada: ver
+    /// `ensure_replay_window`.
+    pub replay_processes: std::collections::HashMap<usize, Vec<HistoryProcess>>,
 
     // Saved sessions modal
     pub sessions_modal: bool,
@@ -261,6 +268,8 @@ impl Default for HistoryState {
             loaded_session_id: None,
             loaded_session_title: None,
             loaded_samples: Vec::new(),
+            loaded_session_path: None,
+            replay_processes: std::collections::HashMap::new(),
             sessions_modal: false,
             saved_recordings: Vec::new(),
             selected_session_idx: 0,

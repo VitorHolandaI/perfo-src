@@ -244,7 +244,40 @@ fn build_timeline(path: &Path) -> io::Result<Value> {
     Ok(timeline_document_from(path, &header, reduced))
 }
 
-// qual:allow(test_quality, untested) reason: "prints a timeline built from load_offsets, which is tested"
+/// A serie reduzida de uma gravacao, para quem precisa dela dentro do processo.
+///
+/// E o que o replay carrega em vez do arquivo inteiro: a amostra reduzida tem
+/// os numeros que desenham o grafico e nao a lista de processos, que e o peso.
+pub fn timeline_series(target: &str) -> io::Result<Value> {
+    let (rec_dir, _) = get_config();
+    let path = resolve_recording_path(target, &rec_dir)?;
+    let cache_path = timeline_cache_path(&path);
+
+    if let Some(cached) = fresh_cached_timeline(&path, &cache_path) {
+        if let Ok(parsed) = serde_json::from_str(&cached) {
+            return Ok(parsed);
+        }
+    }
+
+    let document = build_timeline(&path)?;
+    // Grava o sidecar aqui tambem, e nao so em `get_timeline`: sem isto cada
+    // replay reconstruia a serie inteira a partir do arquivo de gravacao.
+    cache_timeline(&path, &cache_path, &document);
+    Ok(document)
+}
+
+/// Guarda a serie reduzida ao lado da gravacao. Melhor esforco de proposito:
+/// um diretorio somente leitura continua servindo timelines, so reconstroi
+/// cada vez.
+fn cache_timeline(path: &Path, cache_path: &Path, document: &Value) {
+    let Ok(out_str) = serde_json::to_string(document) else {
+        return;
+    };
+    let _ = crate::atomic_write::write_atomic(cache_path, &out_str);
+    let _ = load_offsets(path);
+}
+
+// qual:allow(test_quality, untested) reason: "imprime a serie que timeline_series monta, e essa e testada"
 pub fn get_timeline(target: &str) -> io::Result<()> {
     let (rec_dir, _) = get_config();
     let path = resolve_recording_path(target, &rec_dir)?;
@@ -256,10 +289,7 @@ pub fn get_timeline(target: &str) -> io::Result<()> {
 
     let document = build_timeline(&path)?;
     let out_str = serde_json::to_string(&document).map_err(io::Error::other)?;
-    // Both sidecars are best-effort: a read-only store still serves timelines,
-    // it just rebuilds them each time.
-    let _ = crate::atomic_write::write_atomic(&cache_path, &out_str);
-    let _ = load_offsets(&path);
+    cache_timeline(&path, &cache_path, &document);
     super::write_stdout_line(&out_str)
 }
 

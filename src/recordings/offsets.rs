@@ -240,8 +240,21 @@ pub fn load_offsets(path: &Path) -> io::Result<Vec<(u64, u64)>> {
 pub fn inspect_recording(target: &str, index: usize, window: usize) -> io::Result<()> {
     let (rec_dir, _) = get_config();
     let path = resolve_recording_path(target, &rec_dir)?;
+    let (slices, total) = recording_window(&path, index, window)?;
+    print_inspect_document(&path, slices, total, index, window)
+}
 
-    let offsets = load_offsets(&path).unwrap_or_default();
+/// Uma janela de amostras de uma gravacao salva, sem carregar o arquivo.
+///
+/// O replay do TUI usa isto: a lista de processos e a parte cara da amostra, e
+/// carregar a gravacao inteira para mostrar a lista de UM instante custava 9,4x
+/// o tamanho do arquivo (medido em examples/replay_cost.rs).
+pub fn recording_window(
+    path: &Path,
+    index: usize,
+    window: usize,
+) -> io::Result<(Vec<Value>, usize)> {
+    let offsets = load_offsets(path).unwrap_or_default();
     let total = offsets.len();
 
     let win = window.max(1);
@@ -267,7 +280,7 @@ pub fn inspect_recording(target: &str, index: usize, window: usize) -> io::Resul
                 )
             })?;
 
-        let mut f = fs::File::open(&path)?;
+        let mut f = fs::File::open(path)?;
         f.seek(SeekFrom::Start(start_byte))?;
         let mut chunk = vec![0u8; len];
         f.read_exact(&mut chunk)?;
@@ -293,18 +306,37 @@ pub fn inspect_recording(target: &str, index: usize, window: usize) -> io::Resul
                 }
                 out_slices
             }
-            Err(_) => legacy_inspect_slices(&path, start, end)?,
+            Err(_) => legacy_inspect_slices(path, start, end)?,
         }
     } else {
-        legacy_inspect_slices(&path, start, end)?
+        legacy_inspect_slices(path, start, end)?
     };
 
     let actual_total = if total > 0 { total } else { slices.len() };
+    Ok((slices, actual_total))
+}
+
+/// A mesma janela, no formato que a CLI imprime.
+// qual:allow(test_quality, untested) reason: "so formata e imprime a janela que recording_window devolve, e essa e testada"
+fn print_inspect_document(
+    _path: &Path,
+    slices: Vec<Value>,
+    total: usize,
+    index: usize,
+    window: usize,
+) -> io::Result<()> {
+    let win = window.max(1);
+    let start = index.saturating_sub(win);
+    let end = if total > 0 {
+        index.saturating_add(win).min(total - 1)
+    } else {
+        0
+    };
     let out = serde_json::json!({
         "target_index": index,
         "start_index": start,
         "end_index": end,
-        "total_samples": actual_total,
+        "total_samples": total,
         "slices": slices,
     });
 

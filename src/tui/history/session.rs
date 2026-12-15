@@ -250,14 +250,24 @@ impl HistoryState {
     }
 
     pub fn load_session(&mut self, id: &str) -> Result<(), String> {
-        let payload = crate::recordings::load_recording_payload(id).map_err(|e| e.to_string())?;
-        let samples: Vec<HistorySample> = serde_json::from_value(payload.samples)
+        // A serie reduzida, nao o arquivo. Carregar a gravacao inteira para
+        // mostrar a lista de processos de UM instante custava 9,4x o tamanho
+        // do arquivo: 4,55 GB para 485 MB, medido em examples/replay_cost.rs.
+        // As listas de processo vem por janela, em replay_processes.
+        let mut doc = crate::recordings::timeline_series(id).map_err(|e| e.to_string())?;
+        // take e nao clone: clonar o array de amostras dobrava o pico, e o
+        // documento nao e usado depois disso a nao ser pelo cabecalho.
+        let samples: Vec<HistorySample> = serde_json::from_value(doc["samples"].take())
             .map_err(|e| format!("Failed to parse samples: {}", e))?;
         if samples.is_empty() {
             return Err("Session has no samples".to_string());
         }
-        let title = format!("{} ({})", payload.id, payload.duration_label);
-        self.loaded_session_id = Some(payload.id.clone());
+        let rec_id = doc["id"].as_str().unwrap_or(id).to_string();
+        let duration_label = doc["duration_label"].as_str().unwrap_or("").to_string();
+        let title = format!("{rec_id} ({duration_label})");
+        self.loaded_session_path = crate::recordings::recording_path_for_target(id).ok();
+        self.replay_processes.clear();
+        self.loaded_session_id = Some(rec_id);
         self.loaded_session_title = Some(title);
         self.loaded_samples = samples;
         self.scrub_index = Some(0);
