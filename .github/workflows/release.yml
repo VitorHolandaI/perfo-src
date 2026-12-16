@@ -91,31 +91,23 @@ jobs:
           VERSION="${{ steps.version.outputs.version }}"
 
           python3 -c "
-          import hashlib, json, os, stat
+          import hashlib, json, os, stat, sys
+          sys.path.insert(0, 'scripts')
+          from published_files import tracked_pairs
+
           version = '$VERSION'
           source_commit = '$SOURCE_COMMIT'
           build_run = '$BUILD_RUN'
 
-          # Paths are (published name, source path). README.md ships from
-          # dist/ because the root one carries a remote-script install path.
-          tracked = [
-              ('BarWidget.qml', 'BarWidget.qml'),
-              ('Panel.qml', 'Panel.qml'),
-              ('ProcessGrid.qml', 'ProcessGrid.qml'),
-              ('GpuPage.qml', 'GpuPage.qml'),
-              ('HistoryPage.qml', 'HistoryPage.qml'),
-              ('PlainText.qml', 'PlainText.qml'),
-              ('ProcessDeadline.qml', 'ProcessDeadline.qml'),
-              ('manifest.json', 'manifest.json'),
-              ('THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_NOTICES.md'),
-              ('preview.png', 'preview.png'),
-              ('README.md', 'dist/README.md'),
-              ('LICENSE', 'LICENSE'),
-          ]
+          # The published set lives in scripts/published_files.py so that this
+          # job, verify-release.yml and tests/published_readme.rs all read one
+          # definition. Every time it was written down twice, the copies drifted.
+          tracked = tracked_pairs()
           files = []
           for published, source in tracked:
               if not os.path.exists(source):
-                  continue
+                  sys.exit('tracked for publication but missing from the source '
+                           'tree: ' + source + ' (published as ' + published + ')')
               st = os.lstat(source)
               digest = hashlib.sha256(open(source, 'rb').read()).hexdigest()
               files.append({
@@ -187,7 +179,7 @@ jobs:
           # The published tree holds only what the plugin needs at runtime. A
           # .qml deleted upstream has to disappear here too, so the set is
           # replaced rather than merged.
-          rm -f "$DIST"/*.qml
+          rm -f "${DIST:?}"/*.qml
           cp -- *.qml manifest.json bundle.json preview.png LICENSE THIRD_PARTY_NOTICES.md "$DIST/"
           # dist/README.md, not the development README beside it. The one at the
           # repository root documents a curl-into-bash install from a mutable
@@ -198,6 +190,12 @@ jobs:
           mkdir -p "$DIST/bin"
           cp bin/perfo "$DIST/bin/perfo"
           chmod 755 "$DIST/bin/perfo"
+
+          # The runtime tree is what the marketplace reviewer hashes, so it is
+          # the tree that has to agree with bundle.json, not the source tree
+          # the digests came from. Checked before the commit, so a mismatch
+          # never reaches a tag.
+          python3 "$GITHUB_WORKSPACE/scripts/verify_bundle.py" "$DIST"
 
           cd "$DIST"
           git config user.name 'github-actions[bot]'

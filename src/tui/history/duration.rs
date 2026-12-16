@@ -8,13 +8,19 @@ use super::HistoryState;
 /// Minutes the picker offers before "custom". Used to be a fixed 120s.
 pub const RECORD_MINUTE_PRESETS: [usize; 4] = [2, 5, 10, 40];
 
-/// Ceiling on a typed duration. The whole recording sits in memory until it
-/// is saved, and at the default depth a sample is ~27 KB (30 processes at
-/// ~905 B each), so two hours is already ~200 MB.
-pub const MAX_CUSTOM_MINUTES: usize = 120;
+/// Ceiling on a typed duration, in minutes: 24 h.
+///
+/// Used to be 120, because the whole recording sat in memory until it was
+/// saved and two hours already cost ~200 MB. The recording now goes to disk
+/// as it happens (`SpoolWriter`), so the cost in memory is one sample and
+/// the limit is disk: at the default depth a sample is ~27 KB, so 24 h is
+/// ~2.3 GB of file. Matches what the QML widget already offered.
+pub const MAX_CUSTOM_MINUTES: usize = 1440;
 
-/// Three digits is enough to type the ceiling and no more.
-const MAX_CUSTOM_DIGITS: usize = 3;
+/// Quantos digitos o teto tem. Derivado de `MAX_CUSTOM_MINUTES` de proposito:
+/// escrito a mao, ficou em 3 quando o teto subiu para 1440, e a tela passou a
+/// oferecer `type 1-1440 min` num campo onde o quarto digito nao entrava.
+const MAX_CUSTOM_DIGITS: usize = MAX_CUSTOM_MINUTES.ilog10() as usize + 1;
 
 /// One sample per second, see the module docs.
 const SAMPLES_PER_MINUTE: usize = 60;
@@ -160,14 +166,39 @@ mod tests {
     }
 
     #[test]
-    fn custom_minutes_take_digits_only_up_to_three() {
+    fn custom_minutes_take_digits_only_and_stop_at_the_ceiling_width() {
         let mut state = HistoryState::default();
         for c in ['1', 'x', '5', ' ', '0', '9'] {
             state.push_custom_minutes_digit(c);
         }
-        assert_eq!(state.record_custom_minutes, "150");
+        assert_eq!(state.record_custom_minutes, "1509");
         state.pop_custom_minutes_digit();
-        assert_eq!(state.record_custom_minutes, "15");
+        assert_eq!(state.record_custom_minutes, "150");
+    }
+
+    /// O teto que a tela anuncia tem que caber no campo. Nao cabia: o limite
+    /// de digitos estava escrito a mao em 3 e ficou para tras quando o teto
+    /// subiu de 120 para 1440, entao `type 1-1440 min` oferecia um valor que
+    /// era impossivel digitar.
+    #[test]
+    fn the_announced_ceiling_can_actually_be_typed() {
+        let teto = MAX_CUSTOM_MINUTES.to_string();
+        let mut state = HistoryState {
+            record_duration: RecordDuration::Custom,
+            ..HistoryState::default()
+        };
+        for c in teto.chars() {
+            state.push_custom_minutes_digit(c);
+        }
+        assert_eq!(
+            state.record_custom_minutes, teto,
+            "o campo nao aceita o teto que a propria tela oferece"
+        );
+        assert_eq!(
+            state.chosen_record_samples(),
+            Ok(MAX_CUSTOM_MINUTES * SAMPLES_PER_MINUTE),
+            "o teto digitado tem que ser aceito pela validacao tambem"
+        );
     }
 
     #[test]
@@ -182,15 +213,45 @@ mod tests {
 
     #[test]
     fn custom_duration_rejects_empty_zero_and_above_the_ceiling() {
-        for typed in ["", "0", "121"] {
+        // Derivado da constante: a versao anterior deste teste trazia "121" e
+        // "1-120" escritos a mao e envelheceu junto com o teto.
+        let acima = (MAX_CUSTOM_MINUTES + 1).to_string();
+        let faixa = format!("1-{MAX_CUSTOM_MINUTES}");
+        for typed in ["", "0", acima.as_str()] {
             let state = HistoryState {
                 record_duration: RecordDuration::Custom,
                 record_custom_minutes: typed.to_string(),
                 ..HistoryState::default()
             };
             let err = state.chosen_record_samples().unwrap_err();
-            assert!(err.contains("1-120"), "{typed:?} gave {err}");
+            assert!(err.contains(&faixa), "{typed:?} gave {err}");
         }
+    }
+
+    /// O teto saiu de 120 para 1440 quando a gravacao deixou de morar em RAM.
+    /// Este caso existe para o teto nao voltar sem que alguem repare.
+    #[test]
+    fn the_ceiling_is_a_full_day_now_that_recordings_go_to_disk() {
+        assert_eq!(MAX_CUSTOM_MINUTES, 1440, "24 h em minutos");
+
+        let state = HistoryState {
+            record_duration: RecordDuration::Custom,
+            record_custom_minutes: MAX_CUSTOM_MINUTES.to_string(),
+            ..HistoryState::default()
+        };
+        assert_eq!(
+            state.chosen_record_samples(),
+            Ok(MAX_CUSTOM_MINUTES * SAMPLES_PER_MINUTE),
+            "o maior valor que a tela oferece tem que ser aceito"
+        );
+
+        // O valor que o usuario tentou e que motivou a mudanca.
+        let state = HistoryState {
+            record_duration: RecordDuration::Custom,
+            record_custom_minutes: "144".to_string(),
+            ..HistoryState::default()
+        };
+        assert_eq!(state.chosen_record_samples(), Ok(144 * SAMPLES_PER_MINUTE));
     }
 
     #[test]

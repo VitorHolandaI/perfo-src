@@ -19,6 +19,21 @@ Panel {
   property bool historyRecording: true
   property var currentLiveSample: null
   property alias historyPageComp: historyPageComp
+
+  /// The dash cooling line, as strings rather than only as drawn text: an id
+  /// that nothing in this file reads is optimised away and cannot be reached
+  /// from outside, so a test could not see what the strip shows.
+  readonly property string dashCpuTempText: root.snapshot
+    ? root.coolingLabel("CPU", root.snapshot.cpu_temp_c) : "CPU --"
+  /// Empty when nothing on this machine answers with a GPU temperature. An
+  /// iGPU with no hwmon under /sys/class/drm never will, so "GPU --" there is
+  /// a column that is blank forever rather than a reading that is missing
+  /// right now. The CPU field keeps its "--": coretemp is close to universal,
+  /// so an absent reading there is news.
+  readonly property string dashGpuTempText: {
+    var hottest = root.snapshot ? root.hottestOf(root.gpus(), "temperature_c") : null
+    return hottest === null ? "" : root.coolingLabel("GPU", hottest)
+  }
   readonly property bool isSessionRecording: (typeof historyPageComp !== "undefined" && historyPageComp) ? historyPageComp.isSessionRecording : false
 
   // How many processes a saved recording carries per sample. Same knob and
@@ -223,6 +238,14 @@ Panel {
     if (raw === null || raw === undefined) return null
     var n = Number(raw)
     return isFinite(n) ? Math.round(n) : null
+  }
+
+  /// "CPU 48C", or "CPU --" when this machine exposes no sensor for it. A
+  /// missing sensor is not 0 degrees, and drawing it as one would read as a
+  /// cold machine rather than an unknown one.
+  function coolingLabel(name, celsius) {
+    var whole = root.wholeDegrees(celsius)
+    return whole === null ? name + " --" : name + " " + whole + "C"
   }
 
   /// The hottest reading of a device list, which is the one that throttles.
@@ -488,7 +511,18 @@ Panel {
              PlainText { width: root.metricValueWidth * 2; text: root.snapshot ? "IO " + root.formatRate(root.totalRead()) + " / " + root.formatRate(root.totalWrite()) : "IO --"; color: root.foreground; font.family: root.fontFamily; font.pixelSize: Style.font.bodySmall }
           }
            PlainText { text: root.snapshot && root.disks().length > 0 ? "DISK " + root.disks()[0].mount + " " + Number(root.disks()[0].percent).toFixed(0) + "%" : "DISK --"; color: root.foreground; font.family: root.fontFamily; font.pixelSize: Style.font.bodySmall }
-           PlainText { text: root.snapshot ? "FANS " + root.fans().length : "FANS --"; color: root.foreground; font.family: root.fontFamily; font.pixelSize: Style.font.bodySmall }
+           // Both readings are already collected by the Dashboard profile, so
+           // drawing them here costs no extra hwmon read. Disk temperature is
+           // left out on purpose: that profile does not collect it.
+           Row {
+             width: parent.width
+             spacing: Style.space(12)
+             PlainText { width: root.metricValueWidth; text: root.snapshot ? "FANS " + root.fans().length : "FANS --"; color: root.foreground; font.family: root.fontFamily; font.pixelSize: Style.font.bodySmall }
+             PlainText { width: root.metricValueWidth; text: root.dashCpuTempText; color: root.foreground; font.family: root.fontFamily; font.pixelSize: Style.font.bodySmall }
+             // A Row skips an invisible child entirely, spacing included, so
+             // the cooler and CPU fields keep their columns.
+             PlainText { visible: root.dashGpuTempText.length > 0; width: root.metricValueWidth; text: root.dashGpuTempText; color: root.foreground; font.family: root.fontFamily; font.pixelSize: Style.font.bodySmall }
+          }
            PlainText { text: root.gpus().length > 0 ? "GPU " + root.gpus()[0].vendor + " " + (root.gpus()[0].usage_percent === null ? "--" : Number(root.gpus()[0].usage_percent).toFixed(0) + "%") : "GPU --"; color: root.foreground; font.family: root.fontFamily; font.pixelSize: Style.font.bodySmall }
            PlainText { text: "TOP PROCESSES"; color: root.foreground; opacity: 0.65; font.family: root.fontFamily; font.pixelSize: Style.font.caption }
            ProcessGrid {

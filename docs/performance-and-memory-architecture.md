@@ -131,11 +131,53 @@ Recorded Session Disk Structure:
 └── rec-20260908-120000.offsets.bin   (113 KB: Binary seek table of (u64, u64))
 ```
 
-Nothing above is written while recording. Samples accumulate in memory
-(`HistoryState::session_record_buffer`, `sessionRecordBuffer` in QML) and the
-`.json` is written once, on stop, by `save_session_data`. Both sidecars are
-written later still, on the first `record timeline` of that file. This is also
-why a long recording costs RAM before it costs disk.
+Samples used to accumulate in memory until stop, which is what made a long
+recording cost RAM before it cost disk. Measured, by comparing `VmHWM` of two
+otherwise identical quickshell processes: **116 KB of RAM per sample** as a JS
+object, against ~16 KB for the same sample as JSON. The JS engine inflates it
+~7x, and almost all of that weight is the per-second process list. A 24 h span
+is 86,400 samples, so **~10 GB inside the Omarchy shell process** - and when
+that is what runs out of memory, the graphical session dies, not just perfo.
+The old default cap of 36,000 samples was already ~4.2 GB.
+
+Recording now writes while it records (`src/recordings/spool.rs`):
+
+- `record append <token>` takes samples on stdin, one JSON object per line, and
+  appends them to `.spool-<token>.ndjson`. Alongside it goes
+  `.spool-<token>.idx`, one little-endian u64 per sample holding the byte
+  offset of its line, so reading sample 30,000 is a seek and not a scan.
+- `record window <token> <index> <count>` returns a range of samples in the
+  same shape `record inspect` returns, which is how the scrub reaches the start
+  of an in-progress recording without the recording being in RAM.
+- `record finish <token> <seconds> [focus]` streams the spool into a normal
+  `rec-*.json` and prints the same metadata `record save` prints, so the
+  widget's result handling is unchanged.
+
+What stays in RAM is the reduced series only - the same fields
+`timeline_sample` produces, measured at **231 bytes** per sample, or ~20 MB for
+24 h instead of ~10 GB. The process lists live on disk and arrive by window as
+the user scrubs.
+
+Measured peaks, same 10,000 samples (121 MB) down both paths:
+
+| path | peak RSS |
+| --- | --- |
+| `record save` (accumulate, then write) | 1,356 MB |
+| `record finish` (spool) | **3 MB** |
+
+At 4x the size (485 MB of spool) `finish` still peaks at 3 MB: the cost is one
+sample, not the recording. `record append` peaks at 3 MB and `record window` at
+the 30,000th sample peaks at 4 MB.
+
+This also removed a quadratic copy. The per-sample path in `HistoryPage.qml`
+used to do `sessionRecordBuffer.slice()` and push, copying the whole buffer
+every second purely so the property change would notify the drawing code: at
+86,400 samples that is ~3.7 billion element copies, with two full buffers alive
+at the peak. The reduced series is now appended in place and the notification
+comes from `activeHistoryLength`, the idiom `Panel.qml` already used.
+
+Both sidecars are still written later, on the first `record timeline` of that
+file.
 
 1. **Companion Timeline Cache (`.timeline.json`)**:
    - Generated on first load via `perfo record timeline <target>`.

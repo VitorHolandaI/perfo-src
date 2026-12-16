@@ -9,6 +9,14 @@ Column {
 
   property var history: []
   property var liveSample: null
+
+  /// Exposto so para teste. Um `id` que nada neste arquivo alcanca de fora nao
+  /// e visivel para quem carrega o componente; alias e o jeito que o projeto ja
+  /// usa (Panel.qml:21).
+  property alias saveRecordingProc: saveRecordingProc
+  property alias appendSpoolProc: appendSpoolProc
+  property alias discardSpoolProc: discardSpoolProc
+  property alias inspectProc: inspectProc
   property color foreground: Color.foreground
   property string fontFamily: Style.font.family
   property string metric: "CPU"
@@ -40,7 +48,24 @@ Column {
   property real lastTopProcsUpdateTime: 0
 
   property bool isSessionRecording: false
+  /// A gravacao NAO mora mais aqui. Este buffer guarda so a serie reduzida
+  /// que desenha as barras; as amostras cheias vao para o disco conforme
+  /// chegam. Medido: 231 bytes por amostra reduzida em RAM contra 116 KB da
+  /// amostra cheia, porque o peso dela e a lista de processos. 24 h passam de
+  /// ~10 GB para ~20 MB, e esses 10 GB estavam dentro do processo do shell do
+  /// Omarchy, onde estourar derruba a sessao grafica e nao so o perfo.
   property var sessionRecordBuffer: []
+
+  /// Nomeia o spool em disco da gravacao corrente. Vazio quando nao ha
+  /// gravacao em andamento.
+  property string spoolToken: ""
+
+  /// Amostras cheias esperando para ir ao disco. Soltas no flush.
+  property var pendingSpoolSamples: []
+
+  /// Tamanho do lote. Alto demais segura RAM sem motivo, baixo demais gasta um
+  /// processo por amostra.
+  property int spoolFlushEvery: 30
   property int targetRecordSeconds: 120
   property bool showRecordMenu: false
   property bool recordCpu: true
@@ -141,9 +166,18 @@ Column {
           return cp
         })
       }
-      var nextBuf = sessionRecordBuffer.slice()
-      nextBuf.push(s)
-      sessionRecordBuffer = nextBuf
+      // Antes isto copiava o buffer inteiro a cada amostra, so para a troca
+      // da propriedade avisar quem desenha: O(n^2), ~3,7 bilhoes de copias de
+      // elemento em 86.400 amostras, com dois buffers vivos no pico. Agora a
+      // amostra cheia vai para o disco e so a reduzida fica, acrescentada no
+      // lugar; o aviso vem de activeHistoryLength, como no Panel.qml.
+      historyPage.pendingSpoolSamples.push(s)
+      sessionRecordBuffer.push(historyPage.reducedSample(s))
+      activeHistoryLength = sessionRecordBuffer.length
+      rebuildVisibleBars()
+      if (historyPage.pendingSpoolSamples.length >= historyPage.spoolFlushEvery) {
+        historyPage.flushSpool()
+      }
       if (sessionRecordBuffer.length >= targetRecordSeconds) {
         historyPage.stopAndSaveSession()
       }
@@ -233,28 +267,54 @@ Column {
     }
   }
 
-  // A helper answers in one shot and its buffer is cleared before each run, so
-  // this is a ceiling on ONE answer, not a ring over a stream. The honest
-  // worst case is `record timeline` on a long recording: 733 KB for two hours,
-  // growing linearly. 32 MiB is far above any real answer and still bounds a
-  // binary that is the wrong version, corrupt, or answering something else.
-  readonly property int maxHelperAnswerBytes: 32 * 1024 * 1024
+  // Budget for `record inspect`, which is the one helper behind a guard. The
+  // deadline covers both ways that guard can get stuck: a helper that wedges
+  // and a helper that never starts, neither of which raises `exited`.
+  property int inspectBudgetMs: 15000
 
-  /// Appends to a helper's buffer, or reports the overrun once. Returns the
-  /// buffer to keep, so the caller stops growing it after the ceiling.
-  function appendBounded(buffer, line, label) {
-    if (buffer.length >= historyPage.maxHelperAnswerBytes) {
-      return buffer
+  /// Separado so para o caso de regressao poder encurtar o prazo.
+  property int exportBudgetMs: 30000
+
+  /// Releases the replay guard when the inspect deadline gave up instead of
+  /// the helper answering. A normal exit clears the guard in `onExited`, so
+  /// this only has work to do for "never-started" and "abandoned".
+  function releaseFetchGuard(reason) {
+    if (!historyPage.isFetchingWindow) {
+      return
     }
-    var next = buffer + line
-    if (next.length >= historyPage.maxHelperAnswerBytes) {
-      console.warn("perfo: " + label + " answer passed "
-                   + historyPage.maxHelperAnswerBytes + " bytes; discarding it")
-      historyPage.sessionNotification = "Reply from perfo was too large"
-      sessionNotificationTimer.restart()
-      return ""
+    console.warn("perfo: record inspect " + reason
+                 + "; releasing the replay guard")
+    historyPage.isFetchingWindow = false
+    historyPage.sessionNotification = "Perfo did not answer - replay paused"
+    sessionNotificationTimer.restart()
+  }
+
+  /// Reports a helper the deadline had to settle instead of one that
+  /// answered. Every message these helpers produce comes from their
+  /// `onExited`, and a start that fails raises none, so without this a click
+  /// on SAVE, DELETE or EXPORT reported nothing at all.
+  function reportSettledHelper(label, reason) {
+    if (reason === "ended" || reason === "killed") {
+      // O `exited` chegou, entao o handler normal do helper ja falou.
+      return
     }
-    return next
+    historyPage.sessionNotification = label + " did not run"
+    sessionNotificationTimer.restart()
+  }
+
+  /// O export tem canal de mensagem proprio, mostrado na mesma faixa.
+  function reportSettledExport(reason) {
+    if (reason === "ended" || reason === "killed") {
+      return
+    }
+    historyPage.exportStatus = "Export did not run"
+    exportStatusTimer.restart()
+  }
+
+  /// Reports a reply that passed `HelperAnswer.maxBytes` and was thrown away.
+  function reportOversizedAnswer(label) {
+    historyPage.sessionNotification = "Reply from perfo was too large"
+    sessionNotificationTimer.restart()
   }
 
   Process {
@@ -263,17 +323,16 @@ Column {
     property string pendingRecId: ""
     property bool pendingAutoPlay: false
     property bool pendingScrubToEnd: false
-    property string outputBuffer: ""
-    stdout: SplitParser {
-      onRead: function(line) {
-        loadTimelineProc.outputBuffer =
-          historyPage.appendBounded(loadTimelineProc.outputBuffer, line, "record timeline")
-      }
+    stdout: HelperAnswer {
+      id: timelineAnswer
+      process: loadTimelineProc
+      label: "record timeline"
+      onOverflow: function(label) { historyPage.reportOversizedAnswer(label) }
     }
     onExited: function(exitCode, exitStatus) {
-      if (exitCode === 0 && outputBuffer.length > 0) {
+      if (exitCode === 0 && !timelineAnswer.overflowed && timelineAnswer.text.length > 0) {
         try {
-          var data = JSON.parse(outputBuffer)
+          var data = JSON.parse(timelineAnswer.text)
           historyPage.applyLoadedTimeline(data, pendingRecPath, pendingRecId, pendingAutoPlay, pendingScrubToEnd)
         } catch(e) {
           console.warn("Failed to parse timeline output:", e)
@@ -290,18 +349,17 @@ Column {
   Process {
     id: inspectProc
     property int requestedIndex: -1
-    property string outputBuffer: ""
-    stdout: SplitParser {
-      onRead: function(line) {
-        inspectProc.outputBuffer =
-          historyPage.appendBounded(inspectProc.outputBuffer, line, "record inspect")
-      }
+    stdout: HelperAnswer {
+      id: inspectAnswer
+      process: inspectProc
+      label: "record inspect"
+      onOverflow: function(label) { historyPage.reportOversizedAnswer(label) }
     }
     onExited: function(exitCode, exitStatus) {
       historyPage.isFetchingWindow = false
-      if (exitCode === 0 && outputBuffer.length > 0) {
+      if (exitCode === 0 && !inspectAnswer.overflowed && inspectAnswer.text.length > 0) {
         try {
-          var data = JSON.parse(outputBuffer)
+          var data = JSON.parse(inspectAnswer.text)
           if (data && data.slices) {
             var cache = Object.assign({}, historyPage.windowProcessCache)
             for (var i = 0; i < data.slices.length; i++) {
@@ -338,13 +396,26 @@ Column {
   Process {
     id: listRecordingsProc
     command: [historyPage.perfoBinPath, "record", "list"]
-    stdout: SplitParser {
-      onRead: function(line) {
-        try {
-          historyPage.savedRecordings = JSON.parse(line)
-        } catch(e) {
-          console.warn("Failed to parse recordings list:", e)
-        }
+    stdout: HelperAnswer {
+      id: listAnswer
+      process: listRecordingsProc
+      label: "record list"
+      onOverflow: function(label) { historyPage.reportOversizedAnswer(label) }
+    }
+    onExited: function(exitCode, exitStatus) {
+      if (exitCode !== 0) {
+        // Sem isto a lista ficava na tela como se estivesse atual.
+        historyPage.sessionNotification = "Could not read the recordings list"
+        sessionNotificationTimer.restart()
+        return
+      }
+      if (listAnswer.overflowed || listAnswer.text.length === 0) {
+        return
+      }
+      try {
+        historyPage.savedRecordings = JSON.parse(listAnswer.text)
+      } catch(e) {
+        console.warn("Failed to parse recordings list:", e)
       }
     }
   }
@@ -357,24 +428,37 @@ Column {
     property string payloadToSend: ""
     stdinEnabled: true
     onStarted: {
+      // O resultado da execucao anterior nao pode sobreviver a esta. Sem isto,
+      // uma gravacao que sai com codigo 0 mas cuja resposta nao parseia
+      // anunciava a duracao da anterior e recarregava a sessao da anterior.
+      // No `started` e nao em quem pede, porque quem pede se sobrepoe.
+      saveRecordingProc.lastSavedPath = ""
+      saveRecordingProc.lastSavedId = ""
+      saveRecordingProc.lastSavedDuration = ""
       if (payloadToSend.length > 0) {
         saveRecordingProc.write(payloadToSend + "\n")
         payloadToSend = ""
       }
     }
-    stdout: SplitParser {
-      onRead: function(line) {
+    stdout: HelperAnswer {
+      id: saveAnswer
+      process: saveRecordingProc
+      label: "recording save"
+      onOverflow: function(label) { historyPage.reportOversizedAnswer(label) }
+    }
+    onExited: function(exitCode, exitStatus) {
+      if (!saveAnswer.overflowed && saveAnswer.text.length > 0) {
         try {
-          var res = JSON.parse(line)
+          var res = JSON.parse(saveAnswer.text)
           if (res && res.path) {
             saveRecordingProc.lastSavedPath = res.path
             saveRecordingProc.lastSavedId = res.id || ""
             saveRecordingProc.lastSavedDuration = res.duration || ""
           }
-        } catch(e) {}
+        } catch(e) {
+          console.warn("Failed to parse save result:", e)
+        }
       }
-    }
-    onExited: function(exitCode, exitStatus) {
       if (exitCode === 0) {
         var dur = saveRecordingProc.lastSavedDuration.length > 0 ? saveRecordingProc.lastSavedDuration : "session"
         historyPage.sessionNotification = "Saved " + dur + " to disk!"
@@ -390,11 +474,79 @@ Column {
   }
 
   Process {
+    id: appendSpoolProc
+    /// Quantas amostras este append leva. Serve para dizer quantas foram
+    /// perdidas se ele falhar, em vez de a gravacao sumir em silencio.
+    property int inFlight: 0
+    /// Quando a parada chega com um append no ar, o fecho espera por ele:
+    /// zero quando ninguem esta esperando, senao a contagem a passar ao
+    /// `record finish`.
+    property int finishWhenDone: 0
+    property string payloadToSend: ""
+    stdinEnabled: true
+    onStarted: {
+      if (payloadToSend.length > 0) {
+        appendSpoolProc.write(payloadToSend + "\n")
+        payloadToSend = ""
+      }
+    }
+    stdout: HelperAnswer {
+      id: appendAnswer
+      process: appendSpoolProc
+      label: "record append"
+      onOverflow: function(label) { historyPage.reportOversizedAnswer(label) }
+    }
+    onExited: function(exitCode, exitStatus) {
+      if (exitCode !== 0) {
+        // Um append que falha perde esse trecho da gravacao. Nao pode passar
+        // calado: o usuario tem que saber que o arquivo ficou com buraco.
+        console.warn("perfo: record append saiu com " + exitCode
+                     + "; " + appendSpoolProc.inFlight + " amostras perdidas")
+        historyPage.sessionNotification =
+          "Recording lost " + appendSpoolProc.inFlight + " samples (code " + exitCode + ")"
+        sessionNotificationTimer.restart()
+      }
+      appendSpoolProc.inFlight = 0
+
+      var pendingFinish = appendSpoolProc.finishWhenDone
+      appendSpoolProc.finishWhenDone = 0
+      if (pendingFinish > 0) {
+        historyPage.finishSpooledSession(pendingFinish)
+        return
+      }
+      // Lote que chegou enquanto este rodava.
+      if (historyPage.pendingSpoolSamples.length > 0) {
+        historyPage.flushSpool()
+      }
+    }
+  }
+
+  Process {
+    id: discardSpoolProc
+    stdout: HelperAnswer {
+      id: discardAnswer
+      process: discardSpoolProc
+      label: "record discard"
+      onOverflow: function(label) { historyPage.reportOversizedAnswer(label) }
+    }
+    onExited: function(exitCode, exitStatus) {
+      if (exitCode !== 0) {
+        console.warn("perfo: record discard saiu com " + exitCode
+                     + "; o spool pode ter ficado em disco")
+      }
+    }
+  }
+
+  Process {
     id: deleteRecordingProc
     onExited: function(exitCode, exitStatus) {
       if (exitCode === 0) {
         historyPage.sessionNotification = "Deleted recording"
         historyPage.refreshRecordings()
+      } else {
+        // O helper agora falha de verdade quando o arquivo continua no disco,
+        // e um delete que nao aconteceu nao pode sair da tela em silencio.
+        historyPage.sessionNotification = "Delete failed (code " + exitCode + ")"
       }
       sessionNotificationTimer.restart()
     }
@@ -592,6 +744,14 @@ Column {
             event.accepted = true
           }
           Keys.onReturnPressed: function(event) {
+            historyPage.applyCustomMinutes(customMinutesInput.text)
+            event.accepted = true
+          }
+          // O Enter do teclado numerico e Key_Enter, outra tecla que
+          // Keys.onReturnPressed nao pega. Sem isto, quem digita o span e
+          // aperta o Enter do numerico nao via nada acontecer: nem o span
+          // aplicado, nem mensagem de recusa.
+          Keys.onEnterPressed: function(event) {
             historyPage.applyCustomMinutes(customMinutesInput.text)
             event.accepted = true
           }
@@ -2390,6 +2550,10 @@ Column {
   function startSessionRecording() {
     showRecordMenu = false
     sessionRecordBuffer = []
+    // Token novo por gravacao: ele nomeia o arquivo do spool, e o lado Rust
+    // so aceita [A-Za-z0-9_-].
+    historyPage.spoolToken = "s" + String(Date.now())
+    historyPage.pendingSpoolSamples = []
     targetRecordSeconds = currentZoomSeconds()
     isSessionRecording = true
     loadedSessionId = ""
@@ -2413,11 +2577,100 @@ Column {
     isSessionRecording = false
     showRecordMenu = false
     if (sessionRecordBuffer.length >= 1) {
-      saveSessionData(sessionRecordBuffer, sessionRecordBuffer.length)
+      historyPage.finishSpooledSession(sessionRecordBuffer.length)
     } else {
       sessionRecordBuffer = []
+      historyPage.discardSpool()
       sessionNotification = "Recording cancelled"
       sessionNotificationTimer.restart()
+    }
+  }
+
+  /// Despeja o lote pendente no spool em disco e solta a RAM.
+  ///
+  /// Um append por vez: se ainda ha um rodando, o proprio `onExited` dele
+  /// chama de novo, entao o lote nunca e escrito fora de ordem.
+  function flushSpool() {
+    if (historyPage.spoolToken.length === 0) return
+    if (historyPage.pendingSpoolSamples.length === 0) return
+    if (appendSpoolProc.running) return
+
+    var batch = historyPage.pendingSpoolSamples
+    historyPage.pendingSpoolSamples = []
+    var lines = []
+    for (var i = 0; i < batch.length; i++) {
+      lines.push(JSON.stringify(batch[i]))
+    }
+    appendSpoolProc.inFlight = lines.length
+    appendSpoolProc.payloadToSend = lines.join("\n")
+    appendSpoolProc.command = [
+      historyPage.perfoBinPath, "record", "append", historyPage.spoolToken
+    ]
+    appendSpoolProc.running = true
+  }
+
+  /// Fecha o spool num rec-*.json. `record finish` imprime o mesmo JSON que
+  /// `record save`, entao quem trata o resultado continua sendo o mesmo.
+  function finishSpooledSession(sampleCount) {
+    if (historyPage.spoolToken.length === 0) {
+      historyPage.sessionNotification = "Recording had no spool to close"
+      sessionNotificationTimer.restart()
+      return
+    }
+    // O que sobrou do lote tem que entrar antes do fecho, senao os ultimos
+    // segundos da gravacao ficam de fora do arquivo.
+    historyPage.flushSpool()
+    if (appendSpoolProc.running) {
+      // O `onExited` do append fecha, porque fechar agora perderia o lote.
+      appendSpoolProc.finishWhenDone = Number(sampleCount) || 0
+      return
+    }
+    saveRecordingProc.payloadToSend = ""
+    saveRecordingProc.command = [
+      historyPage.perfoBinPath, "record", "finish",
+      historyPage.spoolToken,
+      String(Number(sampleCount) || 0),
+      historyPage.recordingFocusSummary()
+    ]
+    saveRecordingProc.running = true
+    historyPage.spoolToken = ""
+  }
+
+  /// Joga fora a gravacao em andamento, para o spool nao ficar ocupando disco.
+  function discardSpool() {
+    if (historyPage.spoolToken.length === 0) return
+    discardSpoolProc.command = [
+      historyPage.perfoBinPath, "record", "discard", historyPage.spoolToken
+    ]
+    discardSpoolProc.running = true
+    historyPage.spoolToken = ""
+    historyPage.pendingSpoolSamples = []
+  }
+
+  /// A amostra sem a parte cara: os numeros que desenham as barras, nos mesmos
+  /// campos que `timeline_sample` produz no lado Rust, para a serie da
+  /// gravacao viva e a da gravacao carregada terem a mesma forma.
+  function reducedSample(s) {
+    return {
+      timestamp: s.timestamp,
+      cpu: s.cpu,
+      mem: s.mem,
+      io_mb: s.io_mb,
+      gpu: s.gpu,
+      read_bps: s.read_bps,
+      write_bps: s.write_bps,
+      net_rx_bps: s.net_rx_bps,
+      net_tx_bps: s.net_tx_bps,
+      net_rate: s.net_rate,
+      cpu_temp_c: s.cpu_temp_c,
+      gpu_temp_c: s.gpu_temp_c,
+      disk_temp_c: s.disk_temp_c,
+      fan_rpm: s.fan_rpm,
+      per_core_temp_c: s.per_core_temp_c,
+      // O nome do processo de topo e o unico pedaco da lista que vale guardar:
+      // e o que o scrub mostra enquanto a janela do disco nao chegou.
+      top_process: (s.processes && s.processes.length > 0)
+        ? (s.processes[0].name || s.processes[0].cmd || "") : ""
     }
   }
 
@@ -2460,6 +2713,7 @@ Column {
   function toggleAllRecordSubsystems() {
     var all = recordCpu && recordMem && recordIo && recordNet && recordGpu && recordTemp
     if (all) {
+      // Same rule as toggleRecordSubsystem: never leave zero subsystems on.
       recordCpu = true
       recordMem = false
       recordIo = false
@@ -2467,11 +2721,14 @@ Column {
       recordGpu = false
       recordTemp = false
     } else {
+      // Every flag has to be listed here or the cycle desynchronizes: a flag
+      // left behind keeps `all` false and the next press repeats this branch.
       recordCpu = true
       recordMem = true
       recordIo = true
       recordNet = true
       recordGpu = true
+      recordTemp = true
     }
   }
 
@@ -2509,44 +2766,101 @@ Column {
     saveRecordingProc.running = true
   }
 
+  /// Writes the live buffer as a recording. Returns false when nothing was
+  /// written. A loaded session is refused on purpose: its buffer is the
+  /// timeline reduction (top_process, no process table), so re-saving it would
+  /// file a copy that loses every process row.
   function saveCurrentSession() {
-    var buf = (loadedSessionId.length > 0 ? loadedHistory : history)
-    if (!buf || buf.length === 0) {
+    if (loadedSessionId.length > 0) {
+      sessionNotification = "Session already saved - use EXPORT"
+      sessionNotificationTimer.restart()
+      return false
+    }
+    if (!history || history.length === 0) {
       sessionNotification = "Buffer is empty"
       sessionNotificationTimer.restart()
-      return
+      return false
     }
-    saveSessionData(buf, buf.length)
+    saveSessionData(history, history.length)
+    return true
   }
 
 
   // One deadline per helper. `ProcessDeadline` arms itself from the process it
   // watches, so adding a helper without a deadline is visible here rather than
   // only when one wedges in the field.
-  ProcessDeadline { process: listRecordingsProc; label: "record list"; budgetMs: 10000 }
-  ProcessDeadline { process: loadTimelineProc; label: "record timeline"; budgetMs: 60000 }
-  ProcessDeadline { process: inspectProc; label: "record inspect"; budgetMs: 15000 }
-  ProcessDeadline { process: saveRecordingProc; label: "recording save"; budgetMs: 60000 }
-  ProcessDeadline { process: deleteRecordingProc; label: "record delete"; budgetMs: 10000 }
-  ProcessDeadline { process: exportProc; label: "export"; budgetMs: 30000 }
+  ProcessDeadline {
+    id: listDeadline
+    process: listRecordingsProc
+    label: "record list"
+    budgetMs: 10000
+    onSettled: function(reason) { historyPage.reportSettledHelper(listDeadline.label, reason) }
+  }
+  ProcessDeadline {
+    id: timelineDeadline
+    process: loadTimelineProc
+    label: "record timeline"
+    budgetMs: 60000
+    onSettled: function(reason) { historyPage.reportSettledHelper(timelineDeadline.label, reason) }
+  }
+  ProcessDeadline {
+    process: inspectProc
+    label: "record inspect"
+    budgetMs: historyPage.inspectBudgetMs
+    onSettled: function(reason) { historyPage.releaseFetchGuard(reason) }
+  }
+  ProcessDeadline {
+    id: appendDeadline
+    process: appendSpoolProc
+    label: "record append"
+    budgetMs: 20000
+    onSettled: function(reason) { historyPage.reportSettledHelper(appendDeadline.label, reason) }
+  }
+  ProcessDeadline {
+    id: discardDeadline
+    process: discardSpoolProc
+    label: "record discard"
+    budgetMs: 10000
+    onSettled: function(reason) { historyPage.reportSettledHelper(discardDeadline.label, reason) }
+  }
+  ProcessDeadline {
+    id: saveDeadline
+    process: saveRecordingProc
+    label: "recording save"
+    budgetMs: 60000
+    onSettled: function(reason) { historyPage.reportSettledHelper(saveDeadline.label, reason) }
+  }
+  ProcessDeadline {
+    id: deleteDeadline
+    process: deleteRecordingProc
+    label: "record delete"
+    budgetMs: 10000
+    onSettled: function(reason) { historyPage.reportSettledHelper(deleteDeadline.label, reason) }
+  }
+  ProcessDeadline {
+    process: exportProc
+    label: "export"
+    budgetMs: historyPage.exportBudgetMs
+    onSettled: function(reason) { historyPage.reportSettledExport(reason) }
+  }
 
   function fetchProcessWindow(idx) {
-    if (!loadedSessionPath || loadedSessionPath.length === 0) return
+    // Durante a gravacao a lista de processos esta no spool, nao num
+    // rec-*.json: e assim que o scrub alcanca o inicio da gravacao sem a
+    // gravacao estar em RAM.
+    var recording = historyPage.spoolToken.length > 0
+    if (!recording && (!loadedSessionPath || loadedSessionPath.length === 0)) return
     if (isFetchingWindow) {
       pendingFetchIndex = idx
       return
     }
     isFetchingWindow = true
-    inspectProc.outputBuffer = ""
     inspectProc.requestedIndex = idx
-    inspectProc.command = [
-      historyPage.perfoBinPath,
-      "record",
-      "inspect",
-      historyPage.loadedSessionPath,
-      String(idx),
-      "25"
-    ]
+    inspectProc.command = recording
+      ? [historyPage.perfoBinPath, "record", "window",
+         historyPage.spoolToken, String(idx), "25"]
+      : [historyPage.perfoBinPath, "record", "inspect",
+         historyPage.loadedSessionPath, String(idx), "25"]
     inspectProc.running = true
   }
 
@@ -2613,7 +2927,6 @@ Column {
     loadTimelineProc.pendingRecId = recId
     loadTimelineProc.pendingAutoPlay = autoPlay || false
     loadTimelineProc.pendingScrubToEnd = scrubToEnd || false
-    loadTimelineProc.outputBuffer = ""
     loadTimelineProc.command = [
       historyPage.perfoBinPath,
       "record",
@@ -2750,7 +3063,9 @@ Column {
     var list = null
     if (selectedSample.processes && selectedSample.processes.length > 0) {
       list = selectedSample.processes.slice()
-    } else if (loadedSessionId.length > 0 && windowProcessCache && windowProcessCache[effectiveIndex]) {
+    } else if (windowProcessCache && windowProcessCache[effectiveIndex]) {
+      // Sem exigir sessao carregada: durante a gravacao a lista vem do spool
+      // pelo mesmo cache, porque a amostra em RAM ja nao a carrega.
       list = windowProcessCache[effectiveIndex].slice()
     }
 
