@@ -65,10 +65,10 @@ that does not exist.
 | `rustversion` | 1.0.23 | MIT OR Apache-2.0 |
 | `ryu` | 1.0.23 | Apache-2.0 OR BSL-1.0 |
 | `scopeguard` | 1.2.0 | MIT OR Apache-2.0 |
-| `serde` | 1.0.229 | MIT OR Apache-2.0 |
-| `serde_core` | 1.0.229 | MIT OR Apache-2.0 |
-| `serde_derive` | 1.0.229 | MIT OR Apache-2.0 |
-| `serde_json` | 1.0.154 | MIT OR Apache-2.0 |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 |
+| `serde_core` | 1.0.230 | MIT OR Apache-2.0 |
+| `serde_derive` | 1.0.230 | MIT OR Apache-2.0 |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 |
 | `signal-hook` | 0.3.18 | Apache-2.0/MIT |
 | `signal-hook-mio` | 0.2.5 | MIT OR Apache-2.0 |
 | `signal-hook-registry` | 1.4.8 | MIT OR Apache-2.0 |
@@ -410,25 +410,25 @@ that does not exist.
     copyright license to reproduce, prepare Derivative Works of,
     Copyright (c) 2016-2019 Ulrik Sverdrup "bluss" and scopeguard developers
 
-**serde 1.0.229**
+**serde 1.0.230**
 <https://github.com/serde-rs/serde>
 
     copyright notice that is included in or attached to the work
     copyright license to reproduce, prepare Derivative Works of,
 
-**serde_core 1.0.229**
+**serde_core 1.0.230**
 <https://github.com/serde-rs/serde>
 
     copyright notice that is included in or attached to the work
     copyright license to reproduce, prepare Derivative Works of,
 
-**serde_derive 1.0.229**
+**serde_derive 1.0.230**
 <https://github.com/serde-rs/serde>
 
     copyright notice that is included in or attached to the work
     copyright license to reproduce, prepare Derivative Works of,
 
-**serde_json 1.0.154**
+**serde_json 1.0.157**
 <https://github.com/serde-rs/json>
 
     copyright notice that is included in or attached to the work
