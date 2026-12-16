@@ -37,8 +37,16 @@ and by `timeline.rs` when a recording has no `duration_label`.
 
 `store.rs` — the read/write/list/delete half. `save_session_data` is the one
 entry point that writes a recording, so both producers get the same header;
-`prune_recordings` keeps the store at `DEFAULT_MAX_RECORDINGS`. Reads go
-through `load_recording_payload`, which the TUI replay uses.
+`prune_recordings` keeps the store at `DEFAULT_MAX_RECORDINGS` and sweeps
+orphaned `.tmp` files left by a killed write. Reads go through
+`load_recording_payload`, which the TUI replay uses.
+
+**Every write here goes through `crate::atomic_write::write_atomic`** (sibling
+temp + rename). The widget reads `.timeline.json` with a blocking `FileView`
+while it is being written, and `inspect` reads `.offsets.bin`; an in-place
+write lets a reader see half a file, and a kill mid-write leaves a truncated
+file that mtime will consider fresh forever. A recording and its two sidecars
+are all in this category.
 
 `timeline.rs` — **reduce.** `record timeline` turns every sample into the
 handful of scalar series the chart draws, caching the result in a
@@ -46,6 +54,12 @@ handful of scalar series the chart draws, caching the result in a
 reducer is rebuilt even though it is newer than its source, because the broken
 one always is. `HistoryPage.qml` reads the sidecar directly and checks the same
 number in its `timelineSchema` property, so **bump both together**.
+
+`offsets.rs` — byte offsets per sample, used by `record inspect` to seek instead
+of reading the recording. **The sidecar is validated, not just mtime-checked**:
+inverted windows, non-monotonic entries, an entry past EOF or a count that
+disagrees with the header's `sample_count` all force a rescan. Truncated writes
+are otherwise invisible, because a derived file is always newer than its source.
 
 Exports `process_list` and `sidecar_is_current` to `offsets.rs`, which needs
 the same sample-shape rule and the same freshness rule.
@@ -109,3 +123,100 @@ rather than loudly:
    `timelineSchema` in `HistoryPage.qml`.
 7. `sampleFromSnapshot` in `Panel.qml`, so widget-made recordings carry it too.
    The two producers disagree on shape already; do not widen the gap.
+
+## Limites e permissoes
+
+- `record save` aceita no maximo 256 MiB de payload de uma vez
+  (`MAX_SAVE_PAYLOAD_BYTES`). O payload e lido inteiro para uma `String` e
+  depois vira `serde_json::Value`, que custa varias vezes o tamanho do JSON;
+  sem teto, o span de 1440 minutos que o widget oferece chega a ~1,3 GB e mata
+  o processo pelo OOM. **O teto fica abaixo do span maximo oferecido**: uma
+  gravacao de mais de ~4 h falha com mensagem em vez de morrer calada.
+- Gravacoes, sidecars e relatorios sao escritos com modo `0600`. Eles carregam
+  a linha de comando completa de cada processo, e um token passado como
+  argumento nao pode ficar legivel para a maquina inteira.
+- `record get` sai em fluxo, sem copiar a gravacao inteira para a memoria.
+
+## `spool.rs` — a gravacao enquanto ela acontece
+
+O widget guardava a gravacao inteira como array JS dentro do processo do shell
+do Omarchy. Medido: **116 KB de RAM por amostra**, contra ~16 KB da mesma
+amostra em JSON, porque o motor de JS infla ~7x. Um span de 24 h sao 86.400
+amostras, ou **~10 GB dentro do shell**. Quando isso estoura nao morre o
+perfo: morre a sessao grafica.
+
+`spool.rs` troca isso por um arquivo NDJSON append-only, uma amostra por linha,
+escrito conforme a amostra chega:
+
+- `record append <token>` le amostras da stdin, uma por linha, valida cada uma
+  e acrescenta ao spool. Linha com mais de 4 MiB e recusada; o teto e checado
+  enquanto a linha e lida, porque `read_line` ja teria crescido o buffer antes
+  de alguem poder conferir.
+- `record finish <token> <segundos> [foco]` fecha o spool num `rec-*.json`
+  normal, em fluxo. Conta as amostras numa passada (o cabecalho leva
+  `sample_count` antes do array), depois copia linha a linha.
+- `record discard <token>` joga fora uma gravacao em andamento.
+- `record window <token> <indice> <janela>` devolve uma faixa de amostras do
+  spool no mesmo formato que `record inspect`, para o consumidor no widget nao
+  precisar saber de onde a fatia veio. E o que faz o scrub da gravacao em
+  andamento alcancar o inicio dela sem a gravacao estar em RAM.
+
+Ao lado do spool anda um indice, `.spool-<token>.idx`: um u64 little-endian por
+amostra com o offset onde a linha dela comeca. O `SpoolWriter` esvazia os dois
+arquivos a cada amostra em vez de deixar o `BufWriter` decidir: o indice
+escreve 8 bytes por amostra e nunca enchia os 8 KB do buffer, entao numa
+gravacao real de 150 amostras o `.ndjson` tinha 2,4 MB e o `.idx` tinha ZERO.
+Isso deixava `record window` cego numa gravacao viva e fazia uma queda do
+processo levar o indice inteiro. A 1 amostra por segundo o buffer nao estava
+comprando nada. Sem ele, ler a amostra 30.000
+custaria varrer o arquivo. Uma amostra ilegivel e pulada em vez de derrubar a
+janela, porque o spool esta sendo escrito agora e a ultima linha pode estar
+pela metade.
+
+O spool nasce com ponto no nome (`.spool-<token>.ndjson`), entao nunca aparece
+em `record list`, cujo filtro exige prefixo `rec-`. O token nomeia um arquivo e
+vem do widget, entao e validado como entrada nao confiavel: 1 a 64 caracteres
+de `[A-Za-z0-9_-]`. Spool de widget que morreu no meio e varrido depois de 6 h
+pelo `prune_recordings`.
+
+O arquivo final e identico ao que `record save` produz, e o teste afirma isso
+parseando o resultado como `RecordingPayload`.
+
+**Medido**, mesmas 10.000 amostras (121 MB) pelos dois caminhos:
+
+| caminho | pico de RSS |
+| --- | --- |
+| `record save` (antigo) | 1.356 MB |
+| `record finish` (spool) | **3 MB** |
+
+Com 4x o tamanho (485 MB de spool), o pico do `finish` continua em 3 MB: o
+custo e de uma amostra, nao da gravacao. O limite passa a ser disco.
+
+Medido tambem no caminho real, 40.000 amostras (485 MB): `record append` com
+pico de 3 MB, `record window` no indice 30.000 com pico de 4 MB.
+
+## O que fica em RAM, e por que
+
+A amostra cheia custa 116 KB de RAM como objeto JS, e quase tudo e a lista de
+processos. A mesma amostra reduzida pelo `timeline_sample` (281 bytes em JSON)
+custa **231 bytes** em RAM. Dai o desenho: a serie de numeros que desenha as
+barras fica em RAM (20 MB para 24 h), e as listas de processo ficam no disco,
+chegando por janela conforme o usuario navega.
+
+## Como o spool e testado
+
+As funcoes publicas (`append_samples`, `finish_recording`, `window_from_spool`,
+`discard_spool`) so resolvem a configuracao e a stdin reais e delegam para
+variantes `_in` que recebem o diretorio e o leitor por parametro. E a mesma
+convencao de `save_session_data_in`, e e o que torna o caminho testavel sem
+mexer em variavel de ambiente dentro de teste que roda em paralelo.
+
+Os sete testes cobrem: o ida e volta append-em-lotes mais finish (que e o
+caminho que o widget usa), amostra que nao e objeto JSON, a linha unica acima
+do teto de 4 MiB, a janela nas pontas e fora da faixa, spool que ainda nao
+existe, descarte presente e ausente, e o sweep levando o spool abandonado sem
+levar o da gravacao viva.
+
+Cada um foi provado por mutacao: sete mutacoes no codigo de producao, cada uma
+pega pelo teste que afirma aquele comportamento. Passar nao prova nada; pegar a
+mutacao prova.

@@ -204,7 +204,14 @@ pub struct HistoryState {
 
     // Session recording
     pub is_session_recording: bool,
-    pub session_record_buffer: Vec<HistorySample>,
+    /// A gravacao em andamento, escrita no disco conforme acontece.
+    ///
+    /// Era um `Vec<HistorySample>` que segurava a gravacao inteira ate o
+    /// save, e no fim ainda ganhava uma copia em `Value`. Era por isso que a
+    /// duracao tinha teto: ver MAX_CUSTOM_MINUTES.
+    pub session_spool: Option<crate::recordings::spool::SpoolWriter>,
+    /// Quantas amostras ja foram para o disco nesta gravacao.
+    pub session_record_count: usize,
     /// Samples the running recording stops at, fixed when it starts from
     /// `record_duration` so changing the picker mid-recording does not move it.
     pub target_record_seconds: usize,
@@ -222,7 +229,14 @@ pub struct HistoryState {
     // Saved replay playback
     pub loaded_session_id: Option<String>,
     pub loaded_session_title: Option<String>,
+    /// A serie reduzida da gravacao carregada: os numeros que desenham o
+    /// grafico, sem as listas de processo, que ficam no disco.
     pub loaded_samples: Vec<HistorySample>,
+    /// O arquivo da gravacao carregada, de onde as listas de processo vem.
+    pub loaded_session_path: Option<std::path::PathBuf>,
+    /// Listas de processo ja lidas do disco, por indice. Limitada: ver
+    /// `ensure_replay_window`.
+    pub replay_processes: std::collections::HashMap<usize, Vec<HistoryProcess>>,
 
     // Saved sessions modal
     pub sessions_modal: bool,
@@ -242,7 +256,8 @@ impl Default for HistoryState {
             playing: false,
             export_status: None,
             is_session_recording: false,
-            session_record_buffer: Vec::new(),
+            session_spool: None,
+            session_record_count: 0,
             target_record_seconds: 120,
             record_duration: duration::RecordDuration::default(),
             record_custom_minutes: String::new(),
@@ -253,6 +268,8 @@ impl Default for HistoryState {
             loaded_session_id: None,
             loaded_session_title: None,
             loaded_samples: Vec::new(),
+            loaded_session_path: None,
+            replay_processes: std::collections::HashMap::new(),
             sessions_modal: false,
             saved_recordings: Vec::new(),
             selected_session_idx: 0,
@@ -456,21 +473,41 @@ mod tests {
             },
             ..Default::default()
         };
-        state.start_session_recording();
-        assert!(state.is_session_recording);
+        // O spool vai para um diretorio proprio: o teste nao pode escrever na
+        // pasta de gravacoes de quem roda a suite.
+        let dir = std::env::temp_dir().join("perfo-tui-mask-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("cria o diretorio do teste");
+        state.session_spool = Some(
+            crate::recordings::spool::SpoolWriter::create_in(&dir, 10, "mask")
+                .expect("abre o spool"),
+        );
+        state.session_record_count = 0;
+        state.is_session_recording = true;
 
         let mut monitor = crate::data::cpu::CpuMonitor::new();
         let snap = monitor.snapshot();
         state.record_snapshot(&snap);
 
-        assert_eq!(state.session_record_buffer.len(), 1);
-        let rec = &state.session_record_buffer[0];
-        assert_eq!(rec.mem, 0.0);
-        assert_eq!(rec.io_mb, 0.0);
-        assert_eq!(rec.read_bps, 0);
-        assert_eq!(rec.write_bps, 0);
-        assert_eq!(rec.gpu, 0.0);
-        assert_eq!(rec.net_rx_bps, 0);
-        assert_eq!(rec.net_tx_bps, 0);
+        assert_eq!(
+            state.session_record_count, 1,
+            "a amostra nao chegou ao spool"
+        );
+        // Le do disco: e la que a gravacao mora agora, entao e la que a
+        // mascara tem que ter sido aplicada.
+        let spool = state.session_spool.take().expect("o spool segue aberto");
+        drop(spool);
+        let raw = std::fs::read_to_string(dir.join(".spool-mask.ndjson")).expect("le o spool");
+        let rec: serde_json::Value = serde_json::from_str(raw.lines().next().expect("uma linha"))
+            .expect("a amostra parseia");
+        assert_eq!(rec["mem"], 0.0);
+        assert_eq!(rec["io_mb"], 0.0);
+        assert_eq!(rec["read_bps"], 0);
+        assert_eq!(rec["write_bps"], 0);
+        assert_eq!(rec["gpu"], 0.0);
+        assert_eq!(rec["net_rx_bps"], 0);
+        assert_eq!(rec["net_tx_bps"], 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

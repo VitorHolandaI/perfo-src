@@ -94,6 +94,21 @@ jobs:
             fi
           done
           echo "qmllint categories disabled: ${flags[*]:-none available}"
-          "$qmllint_bin" "${flags[@]}" \
-            BarWidget.qml Panel.qml ProcessGrid.qml GpuPage.qml HistoryPage.qml
+          # The published set is the glob, so the lint set is the glob too. A
+          # hand-written list here drifted once already: HelperAnswer.qml and
+          # ProcessDeadline.qml shipped without ever being parsed in CI.
+          qml_files=(*.qml)
+          test "${#qml_files[@]}" -ge 5 || {
+            echo "::error::found ${#qml_files[@]} .qml files in the root; the glob is wrong" >&2
+            exit 1
+          }
+          echo "linting: ${qml_files[*]}"
+          "$qmllint_bin" "${flags[@]}" "${qml_files[@]}"
+
+          # What this step does NOT cover: tests/qml/run.sh, the behavioural
+          # cases behind ProcessDeadline and HelperAnswer. They need a running
+          # quickshell on a Wayland session, and quickshell ships from the
+          # Omarchy repository, which this job deliberately does not trust (see
+          # the note above). So those cases are author-run before a release,
+          # and qmllint here is only a syntax gate.
           QMLLINT

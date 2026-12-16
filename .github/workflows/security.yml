@@ -34,3 +34,15 @@ jobs:
         run: |
           export PATH="$HOME/.install-action/bin:$PATH"
           cargo deny check
+
+  # Um push ou pull request ja mostra o check vermelho; a rodada agendada nao
+  # tem onde mostrar, e foi assim que RUSTSEC-2026-0649 passou nove dias de pe.
+  alert:
+    needs: audit
+    if: failure() && github.event_name == 'schedule'
+    uses: ./.github/workflows/scheduled-failure-issue.yml
+    with:
+      check: cargo-audit and cargo-deny
+    permissions:
+      contents: read
+      issues: write

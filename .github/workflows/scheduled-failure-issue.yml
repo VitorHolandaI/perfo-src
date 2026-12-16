@@ -1,0 +1,62 @@
+# Turns a failed scheduled run into an issue.
+#
+# A scheduled run has no pull request to show a red check on, so it fails in the
+# Actions tab where nobody is looking. RUSTSEC-2026-0649 proved the cost: the
+# weekly audit failed on 2026-12-07 and again on 2026-12-15, and the advisory
+# was only acted on when an unrelated pull request surfaced the same failure
+# nine days later.
+#
+# Called by security.yml and dependencies.yml rather than copied into both.
+
+name: Scheduled failure issue
+
+on:
+  workflow_call:
+    inputs:
+      check:
+        description: What failed, used as the issue title
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  open-issue:
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          CHECK: ${{ inputs.check }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          WORKFLOW: ${{ github.workflow }}
+        run: |
+          set -euo pipefail
+          title="Scheduled check is failing: ${CHECK}"
+
+          # One issue per check, commented on rather than duplicated: a weekly
+          # cron would otherwise file the same issue every Monday until it is
+          # fixed. The title is matched exactly, because the search is fuzzy.
+          existing=$(gh issue list --repo "$REPO" --state open --limit 50 \
+            --json number,title \
+            --jq "[.[] | select(.title == \"${title}\") | .number] | first // empty")
+
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$REPO" \
+              --body "Still failing: ${RUN_URL}"
+            echo "commented on #${existing}"
+            exit 0
+          fi
+
+          body="The scheduled run of \`${WORKFLOW}\` failed, with no pull request to show the failure on."
+          body="${body}"$'\n\n'"- Failed run: ${RUN_URL}"
+          body="${body}"$'\n'"- Trigger: scheduled, so the change is in the outside world rather than in"
+          body="${body}"$'\n'"  the code: a new advisory, a yanked crate, or an action that moved."
+          body="${body}"$'\n\n'"Filed once per failing check, commented on while it keeps failing, and"
+          body="${body}"$'\n'"closed by hand once the run is green."
+
+          gh issue create --repo "$REPO" --title "$title" --body "$body"

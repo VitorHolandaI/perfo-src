@@ -15,10 +15,47 @@ It reads `CpuSnapshot` from `src/data/cpu/` and writes through
 **A ring buffer of live samples** (`samples`, capped at `max_samples`), drawn
 as a chart you can scrub. This exists whether or not a recording is running.
 
-**A session recorder** that, while armed, copies each sample into
-`session_record_buffer` and on stop hands the whole buffer to
-`save_session_data`. Nothing reaches disk until then, which is where the RAM
-cost of a long recording comes from.
+**A session recorder** that, while armed, writes each sample to disk as it
+arrives, through `session_spool` (a `SpoolWriter` from
+`src/recordings/spool.rs`), and on stop closes that spool into a normal
+`rec-*.json`. `session_record_count` is what the `● REC` badge counts.
+
+It used to copy each sample into a `session_record_buffer: Vec<HistorySample>`
+and hand the whole buffer to `save_session_data` on stop, which also made a
+full `serde_json::Value` copy of it. Nothing reached disk until then, so a long
+recording cost RAM before it cost disk, and that is why the typed duration was
+capped at 120 minutes. The cost is now one sample, the limit is disk, and the
+ceiling is 1440 minutes (`MAX_CUSTOM_MINUTES`).
+
+## Replay
+
+Replaying a saved recording used to call `load_recording_payload`, which read
+the whole file into a `Value` and then made a second, typed copy of it.
+Measured on a 425 MB recording with `examples/replay_cost.rs`: **3.65 GB** of
+peak RSS, or 8.6x the file. Raising the recording ceiling to 24 h made that
+reachable, so it had to go.
+
+`load_session` now loads only the reduced series (`recordings::timeline_series`
+— the same one the QML widget already used), and the process lists stay on
+disk. `ensure_replay_window` reads a window of 25 samples around the selected
+index through `recordings::recording_window`, which seeks by the
+`.offsets.bin` sidecar instead of scanning, and `processes_at` serves the
+table from that cache. The cache is trimmed past 250 entries, so a 24 h replay
+does not accumulate.
+
+It runs from `draw_frame` rather than from the tick, so manual scrubbing does
+not wait up to a second for the next sample. It costs nothing when the index
+is already cached.
+
+| path | peak RSS |
+| --- | --- |
+| whole file (old) | 3.65 GB |
+| reduced series, first load | 244 MB |
+| reduced series, cached sidecar | **137 MB** |
+
+Until a window arrives the process table is empty rather than showing another
+instant's list, which is what
+`replay_reads_process_lists_from_disk_instead_of_holding_them` checks.
 
 ## Files
 
@@ -77,7 +114,9 @@ process, so the replay does not offer to trace a reused pid.
 
 ```
 TUI tick ──> record.rs::record_snapshot ──> samples (ring)
-                                       └──> session_record_buffer (while armed)
+                                       └──> session_spool (while armed)
+                                                 │ one line per sample,
+                                                 │ straight to disk
                                                  │ on stop
                                                  ▼
                                    session.rs::stop_and_save_session

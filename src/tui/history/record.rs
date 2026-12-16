@@ -196,6 +196,20 @@ impl HistoryState {
         }
     }
 
+    /// Escreve a amostra no spool da sessao.
+    ///
+    /// Erro sobe para quem chama parar a gravacao e avisar: perder amostra
+    /// calado e o modo de falha que esta gravacao inteira existe para evitar.
+    fn push_recorded_sample(&mut self, sample: &super::HistorySample) -> std::io::Result<()> {
+        let Some(spool) = self.session_spool.as_mut() else {
+            return Err(std::io::Error::other("no spool open for this session"));
+        };
+        let value = serde_json::to_value(sample).map_err(std::io::Error::other)?;
+        spool.push(&value)?;
+        self.session_record_count += 1;
+        Ok(())
+    }
+
     pub fn record_snapshot(&mut self, snap: &CpuSnapshot) {
         if !self.recording {
             return;
@@ -288,8 +302,21 @@ impl HistoryState {
                     p.vram_bytes = 0;
                 }
             }
-            self.session_record_buffer.push(rec_sample);
-            if self.session_record_buffer.len() >= self.target_record_seconds {
+            // A amostra vai para o disco agora, nao para um buffer que
+            // cresce ate o fim da gravacao.
+            if let Err(e) = self.push_recorded_sample(&rec_sample) {
+                // Gravacao que perde amostra em silencio e pior que gravacao
+                // que para e diz. Para e diz.
+                self.export_status = Some((
+                    format!("Recording stopped: cannot write the session: {e}"),
+                    std::time::Instant::now(),
+                ));
+                self.is_session_recording = false;
+                if let Some(spool) = self.session_spool.take() {
+                    let _ = spool.discard();
+                }
+                self.session_record_count = 0;
+            } else if self.session_record_count >= self.target_record_seconds {
                 self.stop_and_save_session();
             }
         }

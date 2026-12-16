@@ -55,6 +55,16 @@ jobs:
             cargo metadata --format-version 1 --locked | jq '.packages | length'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
+  alert:
+    needs: cargo-security
+    if: failure() && github.event_name == 'schedule'
+    uses: ./.github/workflows/scheduled-failure-issue.yml
+    with:
+      check: dependency inventory
+    permissions:
+      contents: read
+      issues: write
+
   dependency-review:
     name: Review dependency changes
     if: github.event_name == 'pull_request'

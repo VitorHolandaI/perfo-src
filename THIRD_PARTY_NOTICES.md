@@ -40,7 +40,7 @@ that does not exist.
 | `itertools` | 0.14.0 | MIT OR Apache-2.0 |
 | `itoa` | 1.0.18 | MIT OR Apache-2.0 |
 | `kasuari` | 0.4.12 | MIT OR Apache-2.0 |
-| `libc` | 0.2.189 | MIT OR Apache-2.0 |
+| `libc` | 0.2.191 | MIT OR Apache-2.0 |
 | `line-clipping` | 0.3.8 | MIT OR Apache-2.0 |
 | `linux-raw-sys` | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | `litrs` | 1.0.0 | MIT OR Apache-2.0 |
@@ -61,14 +61,14 @@ that does not exist.
 | `ratatui-crossterm` | 0.1.2 | MIT |
 | `ratatui-macros` | 0.7.2 | MIT |
 | `ratatui-widgets` | 0.3.2 | MIT |
-| `rustix` | 1.1.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
+| `rustix` | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | `rustversion` | 1.0.23 | MIT OR Apache-2.0 |
 | `ryu` | 1.0.23 | Apache-2.0 OR BSL-1.0 |
 | `scopeguard` | 1.2.0 | MIT OR Apache-2.0 |
-| `serde` | 1.0.229 | MIT OR Apache-2.0 |
-| `serde_core` | 1.0.229 | MIT OR Apache-2.0 |
-| `serde_derive` | 1.0.229 | MIT OR Apache-2.0 |
-| `serde_json` | 1.0.151 | MIT OR Apache-2.0 |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 |
+| `serde_core` | 1.0.230 | MIT OR Apache-2.0 |
+| `serde_derive` | 1.0.230 | MIT OR Apache-2.0 |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 |
 | `signal-hook` | 0.3.18 | Apache-2.0/MIT |
 | `signal-hook-mio` | 0.2.5 | MIT OR Apache-2.0 |
 | `signal-hook-registry` | 1.4.8 | MIT OR Apache-2.0 |
@@ -249,7 +249,7 @@ that does not exist.
     Copyright (c) 2016 Dylan Ede
     Copyright (c) 2024 Josh McKinney
 
-**libc 0.2.189**
+**libc 0.2.191**
 <https://github.com/rust-lang/libc>
 
     copyright notice that is included in or attached to the work
@@ -385,7 +385,7 @@ that does not exist.
     Copyright (c) 2016-2022 Florian Dehau
     Copyright (c) 2023-2025 The Ratatui Developers
 
-**rustix 1.1.4**
+**rustix 1.1.6**
 <https://github.com/bytecodealliance/rustix>
 
     copyright notice that is included in or attached to the work
@@ -410,25 +410,25 @@ that does not exist.
     copyright license to reproduce, prepare Derivative Works of,
     Copyright (c) 2016-2019 Ulrik Sverdrup "bluss" and scopeguard developers
 
-**serde 1.0.229**
+**serde 1.0.230**
 <https://github.com/serde-rs/serde>
 
     copyright notice that is included in or attached to the work
     copyright license to reproduce, prepare Derivative Works of,
 
-**serde_core 1.0.229**
+**serde_core 1.0.230**
 <https://github.com/serde-rs/serde>
 
     copyright notice that is included in or attached to the work
     copyright license to reproduce, prepare Derivative Works of,
 
-**serde_derive 1.0.229**
+**serde_derive 1.0.230**
 <https://github.com/serde-rs/serde>
 
     copyright notice that is included in or attached to the work
     copyright license to reproduce, prepare Derivative Works of,
 
-**serde_json 1.0.151**
+**serde_json 1.0.157**
 <https://github.com/serde-rs/json>
 
     copyright notice that is included in or attached to the work

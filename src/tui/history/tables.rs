@@ -283,7 +283,9 @@ pub(super) fn draw_processes_table(frame: &mut Frame, area: Rect, ui: &Ui, state
     let eff = state.effective_index();
     let sample = state.get_sample(eff);
 
-    let mut procs = sample.map(|s| s.top_procs.clone()).unwrap_or_default();
+    // Em replay a lista vem do disco pelo cache de janela, nao da amostra:
+    // a serie carregada e a reduzida, sem processos.
+    let mut procs = state.processes_at(eff).to_vec();
     state.sort_processes(&mut procs);
 
     let title = format!(

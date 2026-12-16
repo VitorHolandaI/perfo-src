@@ -1,7 +1,6 @@
 //! Writing a history report to the user's home directory.
 
 use serde_json::Value;
-use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -36,8 +35,23 @@ fn announce(program: &str, basename: &str) -> bool {
     wait_bounded(&mut child, NOTIFY_BUDGET).is_some_and(|status| status.success())
 }
 
+/// The report lands in the home directory, so a name that walks out of it is a
+/// bug and not a feature: `perfo export ../escape` wrote one level up. Same
+/// rule as `sanitize_recording_id`, because the argument comes from the CLI.
+fn sanitize_export_basename(basename: &str) -> io::Result<&str> {
+    let name = basename.trim();
+    if name.is_empty() || name != basename || name.contains('/') || name == "." || name == ".." {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid export name: {basename:?} (expected a plain file stem)"),
+        ));
+    }
+    Ok(name)
+}
+
 // qual:allow(test_quality, untested) reason: "consumes the process's real stdin; the payload shape is covered by the store tests"
 pub fn export_from_stdin(basename: &str) -> io::Result<(String, String)> {
+    let basename = sanitize_export_basename(basename)?;
     let mut buf = String::new();
     let n = io::stdin().read_line(&mut buf)?;
     if n == 0 {
@@ -69,14 +83,14 @@ pub fn export_from_stdin(basename: &str) -> io::Result<(String, String)> {
     let json_path = Path::new(&home).join(&json_name);
 
     if let Some(txt) = val.get("text").and_then(|v| v.as_str()) {
-        fs::write(&txt_path, txt)?;
+        crate::atomic_write::write_atomic(&txt_path, txt)?;
     }
     if let Some(json_val) = val.get("json") {
         let json_str = match json_val {
             Value::String(s) => s.clone(),
             _ => serde_json::to_string_pretty(json_val).map_err(io::Error::other)?,
         };
-        fs::write(&json_path, json_str)?;
+        crate::atomic_write::write_atomic(&json_path, json_str)?;
     }
 
     announce("notify-send", basename);
@@ -116,5 +130,22 @@ mod tests {
     #[test]
     fn a_notifier_that_fails_is_not_reported_as_sent() {
         assert!(!announce("false", "report"));
+    }
+
+    /// `perfo export ../escape` gravou em `$HOME/../escape.txt`. O nome vem da
+    /// CLI, entao o mesmo guarda que existe para ids de gravacao tem que existir
+    /// aqui.
+    #[test]
+    fn an_export_name_cannot_escape_the_home_directory() {
+        for bad in ["../escape", "dir/name", "..", "", " a ", "a/b"] {
+            assert!(
+                sanitize_export_basename(bad).is_err(),
+                "{bad:?} must be refused"
+            );
+        }
+        assert_eq!(
+            sanitize_export_basename("perfo-history-20260101-000000").expect("a plain name"),
+            "perfo-history-20260101-000000"
+        );
     }
 }

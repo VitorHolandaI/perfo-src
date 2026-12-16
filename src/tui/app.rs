@@ -132,6 +132,11 @@ fn draw_frame(
     system_theme: Option<Theme>,
     trace: TraceView<'_>,
 ) -> std::io::Result<Vec<u32>> {
+    // Antes de desenhar, e nao no tick: assim a janela de processos do replay
+    // acompanha o scrub manual sem o atraso de ate um segundo que esperar o
+    // proximo tick traria. Custa nada quando o indice ja esta no cache.
+    state.history.ensure_replay_window();
+
     // Only the two panes with a process table pay for building one.
     let (rows, pids, selected) =
         if plan.visible == CollectionProfile::Cpu || plan.visible == CollectionProfile::Dashboard {
